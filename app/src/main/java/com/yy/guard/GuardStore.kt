@@ -14,6 +14,7 @@ enum class TimerMode { SEPARATE, COMBINED }
 data class AppUsageState(
     val packageName: String,
     val displayName: String,
+    val shortName: String,
     val sectionName: String,
     val hasSection: Boolean,
     val sectionUsedMs: Long,
@@ -41,6 +42,14 @@ data class EffectiveLimits(
     val isAppBlocked: Boolean
 )
 
+data class DailyHistoryEntry(
+    val date: LocalDate,
+    val totalMs: Long,
+    val shortFormMs: Long,
+    val perAppTotalMs: Map<String, Long>,
+    val perAppSectionMs: Map<String, Long>
+)
+
 data class GuardUiState(
     val mode: TimerMode = TimerMode.SEPARATE,
     val apps: Map<String, AppUsageState> = emptyMap(),
@@ -48,6 +57,7 @@ data class GuardUiState(
     val combinedSectionLimitMs: Long = 15 * 60_000L,
     val combinedTotalUsedMs: Long = 0L,
     val combinedTotalLimitMs: Long = 45 * 60_000L,
+    val history: Map<String, DailyHistoryEntry> = emptyMap(),
     val serviceRunning: Boolean = false,
     val overlayGranted: Boolean = false,
     val batteryUnrestricted: Boolean = false,
@@ -62,6 +72,9 @@ object GuardStore {
     private const val KEY_COMBINED_TOTAL_LIMIT = "combined_total_limit"
     private const val KEY_PIN_HASH = "friend_pin_hash"
 
+    const val MAX_HISTORY_DAYS = 60
+
+    private const val MIN_REAL_LIMIT_MS = 60_000L
     private const val DEFAULT_SECTION_LIMIT_MS = 15 * 60_000L
     private const val DEFAULT_TOTAL_LIMIT_MS = 45 * 60_000L
 
@@ -69,9 +82,46 @@ object GuardStore {
     val uiState: StateFlow<GuardUiState> = _uiState.asStateFlow()
 
     fun init(context: Context) {
+        migrateLegacyTestLimits(context)
         checkMidnightReset(context)
+        syncTodayIntoHistory(context)
         refreshSystemHealth(context)
         refreshState(context)
+    }
+
+    private fun migrateLegacyTestLimits(context: Context) {
+        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val editor = prefs.edit()
+        var changed = false
+
+        for (pkg in SectionDetector.TRACKED_APPS) {
+            val secKey = "${pkg}_section_limit"
+            val totKey = "${pkg}_total_limit"
+            if (prefs.contains(secKey) && prefs.getLong(secKey, DEFAULT_SECTION_LIMIT_MS) < MIN_REAL_LIMIT_MS) {
+                editor.putLong(secKey, DEFAULT_SECTION_LIMIT_MS)
+                editor.putLong("${pkg}_section_used", 0L)
+                changed = true
+            }
+            if (prefs.contains(totKey) && prefs.getLong(totKey, DEFAULT_TOTAL_LIMIT_MS) < MIN_REAL_LIMIT_MS) {
+                editor.putLong(totKey, DEFAULT_TOTAL_LIMIT_MS)
+                editor.putLong("${pkg}_total_used", 0L)
+                changed = true
+            }
+        }
+        if (prefs.contains(KEY_COMBINED_SECTION_LIMIT) &&
+            prefs.getLong(KEY_COMBINED_SECTION_LIMIT, DEFAULT_SECTION_LIMIT_MS) < MIN_REAL_LIMIT_MS
+        ) {
+            editor.putLong(KEY_COMBINED_SECTION_LIMIT, DEFAULT_SECTION_LIMIT_MS)
+            changed = true
+        }
+        if (prefs.contains(KEY_COMBINED_TOTAL_LIMIT) &&
+            prefs.getLong(KEY_COMBINED_TOTAL_LIMIT, DEFAULT_TOTAL_LIMIT_MS) < MIN_REAL_LIMIT_MS
+        ) {
+            editor.putLong(KEY_COMBINED_TOTAL_LIMIT, DEFAULT_TOTAL_LIMIT_MS)
+            changed = true
+        }
+
+        if (changed) editor.apply()
     }
 
     fun refreshSystemHealth(context: Context) {
@@ -137,7 +187,7 @@ object GuardStore {
         if (isPinLocked(context)) return
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         val key = if (isSection) "${pkg}_section_limit" else "${pkg}_total_limit"
-        prefs.edit().putLong(key, limitMs.coerceAtLeast(1000L)).apply()
+        prefs.edit().putLong(key, limitMs.coerceAtLeast(MIN_REAL_LIMIT_MS)).apply()
         refreshState(context)
     }
 
@@ -145,35 +195,26 @@ object GuardStore {
         if (isPinLocked(context)) return
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         val key = if (isSection) KEY_COMBINED_SECTION_LIMIT else KEY_COMBINED_TOTAL_LIMIT
-        prefs.edit().putLong(key, limitMs.coerceAtLeast(1000L)).apply()
-        refreshState(context)
-    }
-
-    fun applyQuickTestLimits(context: Context) {
-        if (isPinLocked(context)) return
-        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        val editor = prefs.edit()
-        for (pkg in SectionDetector.TRACKED_APPS) {
-            editor.putLong("${pkg}_section_limit", 15_000L)
-            editor.putLong("${pkg}_total_limit", 45_000L)
-            editor.putLong("${pkg}_section_used", 0L)
-            editor.putLong("${pkg}_total_used", 0L)
-        }
-        editor.putLong(KEY_COMBINED_SECTION_LIMIT, 15_000L)
-        editor.putLong(KEY_COMBINED_TOTAL_LIMIT, 45_000L)
-        editor.apply()
+        prefs.edit().putLong(key, limitMs.coerceAtLeast(MIN_REAL_LIMIT_MS)).apply()
         refreshState(context)
     }
 
     fun resetTodayUsage(context: Context, forceMidnight: Boolean = false) {
         if (!forceMidnight && isPinLocked(context)) return
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val today = LocalDate.now().toString()
         val editor = prefs.edit()
+
         for (pkg in SectionDetector.TRACKED_APPS) {
             editor.putLong("${pkg}_section_used", 0L)
             editor.putLong("${pkg}_total_used", 0L)
+            // Only wipe today's history snapshot on manual reset; past days stay preserved
+            if (!forceMidnight) {
+                editor.remove(histKey(today, pkg, isSection = false))
+                editor.remove(histKey(today, pkg, isSection = true))
+            }
         }
-        editor.putString(KEY_DATE, LocalDate.now().toString())
+        editor.putString(KEY_DATE, today)
         editor.apply()
         refreshState(context)
     }
@@ -183,15 +224,33 @@ object GuardStore {
     fun getAppState(context: Context, pkg: String): AppUsageState {
         checkMidnightReset(context)
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        val (display, section, hasSection) = when (pkg) {
-            SectionDetector.INSTAGRAM -> Triple("Instagram", "Reels", true)
-            SectionDetector.YOUTUBE -> Triple("YouTube", "Shorts", true)
-            SectionDetector.REDDIT -> Triple("Reddit", "", false)
-            else -> Triple(pkg, "", false)
+
+        val display: String
+        val short: String
+        val section: String
+        val hasSection: Boolean
+        when (pkg) {
+            SectionDetector.INSTAGRAM -> {
+                display = "Instagram"; short = "IG"; section = "Reels"; hasSection = true
+            }
+            SectionDetector.YOUTUBE -> {
+                display = "YouTube"; short = "YT"; section = "Shorts"; hasSection = true
+            }
+            SectionDetector.REDDIT -> {
+                display = "Reddit"; short = "Reddit"; section = ""; hasSection = false
+            }
+            SectionDetector.TWITTER -> {
+                display = "X (Twitter)"; short = "X"; section = ""; hasSection = false
+            }
+            else -> {
+                display = pkg; short = pkg; section = ""; hasSection = false
+            }
         }
+
         return AppUsageState(
             packageName = pkg,
             displayName = display,
+            shortName = short,
             sectionName = section,
             hasSection = hasSection,
             sectionUsedMs = prefs.getLong("${pkg}_section_used", 0L),
@@ -253,23 +312,122 @@ object GuardStore {
         if (addSectionMs <= 0L && addTotalMs <= 0L) return
         checkMidnightReset(context)
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        val curSection = prefs.getLong("${pkg}_section_used", 0L)
-        val curTotal = prefs.getLong("${pkg}_total_used", 0L)
+        val today = LocalDate.now().toString()
+        val newSection = prefs.getLong("${pkg}_section_used", 0L) + addSectionMs
+        val newTotal = prefs.getLong("${pkg}_total_used", 0L) + addTotalMs
 
         prefs.edit()
-            .putLong("${pkg}_section_used", curSection + addSectionMs)
-            .putLong("${pkg}_total_used", curTotal + addTotalMs)
+            .putLong("${pkg}_section_used", newSection)
+            .putLong("${pkg}_total_used", newTotal)
+            .putLong(histKey(today, pkg, isSection = true), newSection)
+            .putLong(histKey(today, pkg, isSection = false), newTotal)
             .apply()
 
         refreshState(context)
     }
 
+    // --- DAILY HISTORY ARCHIVING ---
+
+    private fun histKey(dateIso: String, pkg: String, isSection: Boolean): String {
+        val kind = if (isSection) "sec" else "tot"
+        return "hist_${dateIso}_${pkg}_$kind"
+    }
+
+    private fun syncTodayIntoHistory(context: Context) {
+        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val today = LocalDate.now().toString()
+        val editor = prefs.edit()
+        var wrote = false
+        for (pkg in SectionDetector.TRACKED_APPS) {
+            val tot = prefs.getLong("${pkg}_total_used", 0L)
+            val sec = prefs.getLong("${pkg}_section_used", 0L)
+            if (tot > 0L) {
+                editor.putLong(histKey(today, pkg, isSection = false), tot)
+                wrote = true
+            }
+            if (sec > 0L) {
+                editor.putLong(histKey(today, pkg, isSection = true), sec)
+                wrote = true
+            }
+        }
+        if (wrote) editor.apply()
+    }
+
     private fun checkMidnightReset(context: Context) {
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         val today = LocalDate.now().toString()
-        if (prefs.getString(KEY_DATE, null) != today) {
+        val savedDate = prefs.getString(KEY_DATE, null)
+        if (savedDate != today) {
+            // Archive previous day's active counters before resetting to 0
+            if (!savedDate.isNullOrEmpty()) {
+                val editor = prefs.edit()
+                for (pkg in SectionDetector.TRACKED_APPS) {
+                    val tot = prefs.getLong("${pkg}_total_used", 0L)
+                    val sec = prefs.getLong("${pkg}_section_used", 0L)
+                    if (tot > 0L) editor.putLong(histKey(savedDate, pkg, isSection = false), tot)
+                    if (sec > 0L) editor.putLong(histKey(savedDate, pkg, isSection = true), sec)
+                }
+                editor.apply()
+            }
             resetTodayUsage(context, forceMidnight = true)
+            pruneOldHistory(context)
         }
+    }
+
+    private fun pruneOldHistory(context: Context) {
+        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val cutoff = LocalDate.now().minusDays(MAX_HISTORY_DAYS.toLong() + 5L)
+        val editor = prefs.edit()
+        var pruned = false
+        for (key in prefs.all.keys) {
+            if (!key.startsWith("hist_")) continue
+            val datePart = key.removePrefix("hist_").take(10)
+            val parsed = runCatching { LocalDate.parse(datePart) }.getOrNull() ?: continue
+            if (parsed.isBefore(cutoff)) {
+                editor.remove(key)
+                pruned = true
+            }
+        }
+        if (pruned) editor.apply()
+    }
+
+    private fun loadHistoryMap(context: Context): Map<String, DailyHistoryEntry> {
+        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val today = LocalDate.now()
+        val result = HashMap<String, DailyHistoryEntry>()
+
+        for (daysAgo in 0..MAX_HISTORY_DAYS) {
+            val date = today.minusDays(daysAgo.toLong())
+            val iso = date.toString()
+            val perAppTotal = mutableMapOf<String, Long>()
+            val perAppSection = mutableMapOf<String, Long>()
+            var sumTotal = 0L
+            var sumSection = 0L
+
+            for (pkg in SectionDetector.TRACKED_APPS) {
+                val tot = prefs.getLong(histKey(iso, pkg, isSection = false), 0L)
+                val sec = prefs.getLong(histKey(iso, pkg, isSection = true), 0L)
+                if (tot > 0L) {
+                    perAppTotal[pkg] = tot
+                    sumTotal += tot
+                }
+                if (sec > 0L) {
+                    perAppSection[pkg] = sec
+                    sumSection += sec
+                }
+            }
+
+            if (sumTotal > 0L || sumSection > 0L) {
+                result[iso] = DailyHistoryEntry(
+                    date = date,
+                    totalMs = sumTotal,
+                    shortFormMs = sumSection,
+                    perAppTotalMs = perAppTotal,
+                    perAppSectionMs = perAppSection
+                )
+            }
+        }
+        return result
     }
 
     private fun refreshState(context: Context) {
@@ -288,6 +446,7 @@ object GuardStore {
             combinedSectionLimitMs = prefs.getLong(KEY_COMBINED_SECTION_LIMIT, DEFAULT_SECTION_LIMIT_MS),
             combinedTotalUsedMs = enabledApps.sumOf { it.totalUsedMs },
             combinedTotalLimitMs = prefs.getLong(KEY_COMBINED_TOTAL_LIMIT, DEFAULT_TOTAL_LIMIT_MS),
+            history = loadHistoryMap(context),
             isPinLocked = isPinLocked(context)
         )
     }

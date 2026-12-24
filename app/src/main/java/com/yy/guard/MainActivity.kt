@@ -3,22 +3,16 @@ package com.yy.guard
 import android.annotation.SuppressLint
 import android.content.Intent
 import android.net.Uri
-import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
-import android.view.HapticFeedbackConstants
-import android.view.View
 import android.widget.Toast
 import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
-import androidx.compose.animation.core.animateFloatAsState
+import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectHorizontalDragGestures
-import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -29,61 +23,26 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.geometry.CornerRadius
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.Path
-import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.window.Dialog
 import com.yy.guard.ui.theme.*
-import kotlinx.coroutines.delay
-import kotlin.math.roundToInt
-
-object GuardHaptics {
-    fun dialTick(view: View) {
-        val code = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-            HapticFeedbackConstants.SEGMENT_FREQUENT_TICK
-        } else {
-            HapticFeedbackConstants.CLOCK_TICK
-        }
-        view.performHapticFeedback(code)
-    }
-
-    fun tap(view: View) {
-        view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
-    }
-
-    fun confirm(view: View) {
-        val code = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            HapticFeedbackConstants.CONFIRM
-        } else {
-            HapticFeedbackConstants.LONG_PRESS
-        }
-        view.performHapticFeedback(code)
-    }
-
-    fun reject(view: View) {
-        val code = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            HapticFeedbackConstants.REJECT
-        } else {
-            HapticFeedbackConstants.LONG_PRESS
-        }
-        view.performHapticFeedback(code)
-    }
-}
+import java.time.LocalDate
+import java.time.format.DateTimeFormatter
+import java.util.Locale
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        enableEdgeToEdge(
+            statusBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
+            navigationBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT)
+        )
         GuardFont.init(this)
         GuardStore.init(this)
         setContent {
@@ -104,8 +63,15 @@ fun GuardAppRoot() {
     val state by GuardStore.uiState.collectAsState()
     val view = LocalView.current
 
-    var selectedTab by remember { mutableIntStateOf(0) } // 0 = STATUS, 1 = TIMER, 2 = LOCK
+    // 0 = Status, 1 = History, 2 = Timers, 3 = Shield
+    var selectedTab by remember { mutableIntStateOf(0) }
     var activeEditPkg by remember { mutableStateOf(SectionDetector.INSTAGRAM) }
+
+    val todayLabel = remember {
+        LocalDate.now()
+            .format(DateTimeFormatter.ofPattern("EEE, MMM d", Locale.ENGLISH))
+            .uppercase()
+    }
 
     Column(
         modifier = Modifier
@@ -115,33 +81,46 @@ fun GuardAppRoot() {
             .navigationBarsPadding()
             .padding(horizontal = 20.dp, vertical = 14.dp)
     ) {
-        // Minimal Top Header
+        // Minimal Editorial Header
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Text(
-                text = "guard",
-                color = WarmCream,
-                fontSize = 24.sp,
-                fontWeight = FontWeight.Black,
-                fontFamily = GuardFont.displayFamily,
-                letterSpacing = 1.sp
-            )
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(
+                    text = "AppBlocker",
+                    color = WarmCream,
+                    fontSize = 25.sp,
+                    fontWeight = FontWeight.Black,
+                    fontFamily = GuardFont.uiFamily,
+                    letterSpacing = (-0.5).sp
+                )
+                Text(
+                    text = todayLabel,
+                    color = MutedSand,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Medium,
+                    fontFamily = GuardFont.uiFamily,
+                    letterSpacing = 0.8.sp
+                )
+            }
 
             val healthy = state.serviceRunning && state.overlayGranted
             Surface(
                 color = SurfaceCard,
                 shape = CircleShape,
-                border = BorderStroke(1.dp, SubtleBorder),
+                border = BorderStroke(
+                    1.dp,
+                    if (healthy) SubtleBorder else CoralActive.copy(alpha = 0.7f)
+                ),
                 modifier = Modifier.clickable {
                     GuardHaptics.tap(view)
-                    selectedTab = 2
+                    selectedTab = 3
                 }
             ) {
                 Row(
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(7.dp)
                 ) {
@@ -153,20 +132,20 @@ fun GuardAppRoot() {
                     )
                     Text(
                         text = when {
-                            !healthy -> "SETUP"
-                            state.isPinLocked -> "PIN LOCKED"
-                            else -> "ACTIVE"
+                            !healthy -> "Setup"
+                            state.isPinLocked -> "Pinned"
+                            else -> "Armed"
                         },
                         color = WarmCream,
-                        fontSize = 10.sp,
-                        fontWeight = FontWeight.Bold,
-                        fontFamily = GuardFont.displayFamily
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        fontFamily = GuardFont.uiFamily
                     )
                 }
             }
         }
 
-        Spacer(modifier = Modifier.height(18.dp))
+        Spacer(modifier = Modifier.height(16.dp))
 
         Box(modifier = Modifier.weight(1f)) {
             when (selectedTab) {
@@ -175,23 +154,24 @@ fun GuardAppRoot() {
                     onEditApp = { pkg ->
                         GuardHaptics.tap(view)
                         activeEditPkg = pkg
-                        selectedTab = 1
-                    },
-                    onOpenLockTab = {
-                        GuardHaptics.tap(view)
                         selectedTab = 2
+                    },
+                    onOpenShieldTab = {
+                        GuardHaptics.tap(view)
+                        selectedTab = 3
                     }
                 )
-                1 -> TimerTab(
+                1 -> HistoryTab(state = state)
+                2 -> TimerTab(
                     state = state,
                     selectedPkg = activeEditPkg,
                     onSelectPkg = { activeEditPkg = it },
-                    onOpenLockTab = {
+                    onOpenShieldTab = {
                         GuardHaptics.tap(view)
-                        selectedTab = 2
+                        selectedTab = 3
                     }
                 )
-                else -> LockSettingsTab(state = state)
+                else -> ShieldTab(state = state)
             }
         }
 
@@ -210,16 +190,28 @@ fun GuardAppRoot() {
 }
 
 /**
- * TAB 0: Clean Status Dashboard
+ * TAB 0: Clean Daily Cockpit
  */
 @Composable
 fun StatusTab(
     state: GuardUiState,
     onEditApp: (String) -> Unit,
-    onOpenLockTab: () -> Unit
+    onOpenShieldTab: () -> Unit
 ) {
     val context = LocalContext.current
     val view = LocalView.current
+
+    val orderedPkgs = listOf(
+        SectionDetector.INSTAGRAM,
+        SectionDetector.YOUTUBE,
+        SectionDetector.REDDIT,
+        SectionDetector.TWITTER
+    )
+    val orderedApps = orderedPkgs.mapNotNull { state.apps[it] }
+    val enabledCount = orderedApps.count { it.isEnabled }
+    val totalUsedAll = orderedApps.filter { it.isEnabled }.sumOf { it.totalUsedMs }
+    val totalShortsUsed = orderedApps.filter { it.isEnabled && it.hasSection }.sumOf { it.sectionUsedMs }
+    val poolRemaining = (state.combinedTotalLimitMs - state.combinedTotalUsedMs).coerceAtLeast(0L)
 
     Column(
         modifier = Modifier
@@ -227,7 +219,6 @@ fun StatusTab(
             .verticalScroll(rememberScrollState()),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
-        // Compact alert strip ONLY if Engine or Shield is OFF
         if (!state.serviceRunning || !state.overlayGranted) {
             Surface(
                 color = SurfaceElevated,
@@ -235,7 +226,7 @@ fun StatusTab(
                 border = BorderStroke(1.dp, CoralActive.copy(alpha = 0.7f)),
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clickable { onOpenLockTab() }
+                    .clickable { onOpenShieldTab() }
             ) {
                 Row(
                     modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
@@ -243,62 +234,102 @@ fun StatusTab(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
-                        text = if (!state.serviceRunning) "Engine is OFF — tap to fix" else "Lock Shield OFF — tap to fix",
+                        text = if (!state.serviceRunning) "Engine is off — tap to enable" else "Lock shield off — tap to enable",
                         color = CoralActive,
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.Bold,
-                        fontFamily = GuardFont.displayFamily
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        fontFamily = GuardFont.uiFamily
                     )
                     Text(
-                        text = "FIX →",
+                        text = "Fix →",
                         color = WarmCream,
-                        fontSize = 11.sp,
+                        fontSize = 12.sp,
                         fontWeight = FontWeight.Bold,
-                        fontFamily = GuardFont.displayFamily
+                        fontFamily = GuardFont.uiFamily
                     )
                 }
             }
         }
 
-        // Clean Hero Summary Card
-        val totalUsedAll = state.apps.values.filter { it.isEnabled }.sumOf { it.totalUsedMs }
-        val poolRemaining = (state.combinedTotalLimitMs - state.combinedTotalUsedMs).coerceAtLeast(0L)
-
+        // Hero Summary Card
         Surface(
-            color = SurfaceCard,
-            shape = RoundedCornerShape(24.dp),
+            color = Color.Transparent,
+            shape = RoundedCornerShape(26.dp),
             border = BorderStroke(1.dp, SubtleBorder),
-            modifier = Modifier.fillMaxWidth()
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(26.dp))
+                .background(
+                    Brush.verticalGradient(
+                        colors = listOf(SurfaceElevated, SurfaceCard)
+                    )
+                )
         ) {
             Column(
                 modifier = Modifier.padding(22.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
+                verticalArrangement = Arrangement.spacedBy(14.dp)
             ) {
-                Text(
-                    text = if (state.mode == TimerMode.COMBINED) "SHARED POOL REMAINING" else "TODAY'S USAGE",
-                    color = MutedSand,
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.Bold,
-                    fontFamily = GuardFont.displayFamily
-                )
-                Text(
-                    text = formatMs(if (state.mode == TimerMode.COMBINED) poolRemaining else totalUsedAll),
-                    color = PeachAccent,
-                    fontSize = 46.sp,
-                    fontWeight = FontWeight.Black,
-                    fontFamily = GuardFont.displayFamily
-                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = if (state.mode == TimerMode.COMBINED) "SHARED POOL LEFT" else "TODAY'S SOCIAL TIME",
+                        color = MutedSand,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        fontFamily = GuardFont.uiFamily,
+                        letterSpacing = 0.8.sp
+                    )
+                    Surface(
+                        color = WarmBlack.copy(alpha = 0.7f),
+                        shape = CircleShape,
+                        border = BorderStroke(1.dp, SubtleBorder)
+                    ) {
+                        Text(
+                            text = if (state.mode == TimerMode.COMBINED) "Combined" else "Per app",
+                            color = PeachAccent,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            fontFamily = GuardFont.uiFamily,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                        )
+                    }
+                }
+
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text(
+                        text = formatMsAsClock(if (state.mode == TimerMode.COMBINED) poolRemaining else totalUsedAll),
+                        color = PeachAccent,
+                        fontSize = 50.sp,
+                        fontWeight = FontWeight.Bold,
+                        fontFamily = GuardFont.numberFamily,
+                        letterSpacing = 1.sp,
+                        maxLines = 1,
+                        softWrap = false
+                    )
+                    Text(
+                        text = if (state.mode == TimerMode.COMBINED) {
+                            "${formatReadableUsed(state.combinedTotalUsedMs)} used of ${formatReadableLimit(state.combinedTotalLimitMs)}"
+                        } else {
+                            "Short-form: ${formatReadableUsed(totalShortsUsed)}  •  $enabledCount/${orderedApps.size} apps active"
+                        },
+                        color = MutedSand,
+                        fontSize = 12.sp,
+                        fontFamily = GuardFont.uiFamily
+                    )
+                }
+
                 if (state.mode == TimerMode.COMBINED) {
-                    Spacer(modifier = Modifier.height(2.dp))
-                    UsageMeterRow("Reels & Shorts Pool", state.combinedSectionUsedMs, state.combinedSectionLimitMs)
-                    UsageMeterRow("All Apps Pool", state.combinedTotalUsedMs, state.combinedTotalLimitMs)
+                    HorizontalDivider(color = SubtleBorder.copy(alpha = 0.7f))
+                    UsageMeterRow("Reels & Shorts pool", state.combinedSectionUsedMs, state.combinedSectionLimitMs)
+                    UsageMeterRow("All apps pool", state.combinedTotalUsedMs, state.combinedTotalLimitMs)
                 }
             }
         }
 
-        // App Cards
-        val orderedPkgs = listOf(SectionDetector.INSTAGRAM, SectionDetector.YOUTUBE, SectionDetector.REDDIT)
-        orderedPkgs.mapNotNull { state.apps[it] }.forEach { app ->
+        orderedApps.forEach { app ->
             AppStatusCard(
                 app = app,
                 isPinLocked = state.isPinLocked,
@@ -306,7 +337,7 @@ fun StatusTab(
                 onToggleEnabled = { enabled ->
                     if (state.isPinLocked) {
                         GuardHaptics.reject(view)
-                        Toast.makeText(context, "Unlock Friend PIN in Lock tab", Toast.LENGTH_SHORT).show()
+                        Toast.makeText(context, "Unlock Friend PIN in Shield tab", Toast.LENGTH_SHORT).show()
                     } else {
                         GuardHaptics.tap(view)
                         GuardStore.setAppEnabled(context, app.packageName, enabled)
@@ -314,18 +345,355 @@ fun StatusTab(
                 }
             )
         }
+
+        Spacer(modifier = Modifier.height(4.dp))
     }
 }
 
 /**
- * TAB 1: Decluttered Set Timer Screen
+ * TAB 1: Rotary Time-Travel History Page
+ */
+@Composable
+fun HistoryTab(state: GuardUiState) {
+    val view = LocalView.current
+    var daysAgo by remember { mutableIntStateOf(0) }
+
+    val today = remember { LocalDate.now() }
+    val selectedDate = today.minusDays(daysAgo.toLong())
+    val selectedIso = selectedDate.toString()
+
+    // Live entry for today (falls back to archived snapshot for past days)
+    val entry = state.history[selectedIso]
+    val totalMs = if (daysAgo == 0) {
+        state.apps.values.sumOf { it.totalUsedMs }.coerceAtLeast(entry?.totalMs ?: 0L)
+    } else {
+        entry?.totalMs ?: 0L
+    }
+    val shortFormMs = if (daysAgo == 0) {
+        state.apps.values.filter { it.hasSection }.sumOf { it.sectionUsedMs }.coerceAtLeast(entry?.shortFormMs ?: 0L)
+    } else {
+        entry?.shortFormMs ?: 0L
+    }
+
+    val perAppTotals: Map<String, Long> = if (daysAgo == 0) {
+        state.apps.mapValues { (pkg, app) ->
+            app.totalUsedMs.coerceAtLeast(entry?.perAppTotalMs?.get(pkg) ?: 0L)
+        }
+    } else {
+        entry?.perAppTotalMs ?: emptyMap()
+    }
+
+    val perAppSections: Map<String, Long> = if (daysAgo == 0) {
+        state.apps.mapValues { (pkg, app) ->
+            app.sectionUsedMs.coerceAtLeast(entry?.perAppSectionMs?.get(pkg) ?: 0L)
+        }
+    } else {
+        entry?.perAppSectionMs ?: emptyMap()
+    }
+
+    val orderedApps = listOf(
+        Triple(SectionDetector.INSTAGRAM, "Instagram", "Reels"),
+        Triple(SectionDetector.YOUTUBE, "YouTube", "Shorts"),
+        Triple(SectionDetector.REDDIT, "Reddit", ""),
+        Triple(SectionDetector.TWITTER, "X (Twitter)", "")
+    )
+
+    Column(
+        modifier = Modifier.fillMaxSize(),
+        verticalArrangement = Arrangement.spacedBy(14.dp)
+    ) {
+        // Compact History Header + "Today" Jump Pill
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(
+                    text = "DAILY HISTORY",
+                    color = MutedSand,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    fontFamily = GuardFont.uiFamily,
+                    letterSpacing = 0.8.sp
+                )
+                Text(
+                    text = if (daysAgo == 0) {
+                        "Spin dial counter-clockwise to go back"
+                    } else {
+                        selectedDate.format(DateTimeFormatter.ofPattern("EEE, MMM d, yyyy", Locale.ENGLISH))
+                    },
+                    color = MutedSand.copy(alpha = 0.8f),
+                    fontSize = 12.sp,
+                    fontFamily = GuardFont.uiFamily
+                )
+            }
+
+            if (daysAgo > 0) {
+                Surface(
+                    color = SurfaceElevated,
+                    shape = CircleShape,
+                    border = BorderStroke(1.dp, PeachAccent.copy(alpha = 0.6f)),
+                    modifier = Modifier.clickable {
+                        GuardHaptics.confirm(view)
+                        daysAgo = 0
+                    }
+                ) {
+                    Text(
+                        text = "Today",
+                        color = PeachAccent,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        fontFamily = GuardFont.uiFamily,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                    )
+                }
+            }
+        }
+
+        // Pinned Rotary Haptic Dial + Flanking Quick Day Steppers
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            StepCircleButton("‹", enabled = daysAgo < GuardStore.MAX_HISTORY_DAYS) {
+                if (daysAgo < GuardStore.MAX_HISTORY_DAYS) {
+                    GuardHaptics.dialTick(view)
+                    daysAgo += 1
+                } else {
+                    GuardHaptics.reject(view)
+                }
+            }
+
+            HistoryTimeDial(
+                daysAgo = daysAgo,
+                maxDaysAgo = GuardStore.MAX_HISTORY_DAYS,
+                selectedDate = selectedDate,
+                totalMs = totalMs,
+                shortFormMs = shortFormMs,
+                history = state.history,
+                onDaysAgoChange = { daysAgo = it }
+            )
+
+            StepCircleButton("›", enabled = daysAgo > 0) {
+                if (daysAgo > 0) {
+                    GuardHaptics.dialTick(view)
+                    daysAgo -= 1
+                } else {
+                    GuardHaptics.reject(view)
+                }
+            }
+        }
+
+        // Scrollable Per-App Breakdown for the Selected Day
+        Surface(
+            color = SurfaceCard,
+            shape = RoundedCornerShape(24.dp),
+            border = BorderStroke(1.dp, SubtleBorder),
+            modifier = Modifier
+                .fillMaxWidth()
+                .weight(1f)
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .verticalScroll(rememberScrollState())
+                    .padding(18.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "APP BREAKDOWN",
+                        color = MutedSand,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        fontFamily = GuardFont.uiFamily,
+                        letterSpacing = 0.8.sp
+                    )
+                    Text(
+                        text = formatReadableUsed(totalMs),
+                        color = if (totalMs > 0L) PeachAccent else MutedSand,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        fontFamily = GuardFont.uiFamily,
+                        style = TextStyle(fontFeatureSettings = "tnum")
+                    )
+                }
+
+                orderedApps.forEachIndexed { idx, (pkg, name, sectionName) ->
+                    val appTotal = perAppTotals[pkg] ?: 0L
+                    val appSection = perAppSections[pkg] ?: 0L
+                    val share = if (totalMs > 0L) (appTotal.toFloat() / totalMs).coerceIn(0f, 1f) else 0f
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        AppEmblem(pkg = pkg, active = appTotal > 0L, size = 34.dp)
+
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(5.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Text(
+                                        text = name,
+                                        color = if (appTotal > 0L) WarmCream else MutedSand,
+                                        fontSize = 14.sp,
+                                        fontWeight = FontWeight.Medium,
+                                        fontFamily = GuardFont.uiFamily
+                                    )
+                                    if (sectionName.isNotEmpty() && appSection > 0L) {
+                                        Text(
+                                            text = "• $sectionName ${formatReadableUsed(appSection)}",
+                                            color = PeachAccent.copy(alpha = 0.85f),
+                                            fontSize = 11.sp,
+                                            fontFamily = GuardFont.uiFamily
+                                        )
+                                    }
+                                }
+                                Text(
+                                    text = formatReadableUsed(appTotal),
+                                    color = if (appTotal > 0L) WarmCream else MutedSand.copy(alpha = 0.6f),
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    fontFamily = GuardFont.uiFamily,
+                                    style = TextStyle(fontFeatureSettings = "tnum")
+                                )
+                            }
+
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(5.dp)
+                                    .clip(CircleShape)
+                                    .background(SurfaceElevated)
+                            ) {
+                                if (share > 0f) {
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxHeight()
+                                            .fillMaxWidth(fraction = share)
+                                            .clip(CircleShape)
+                                            .background(PeachAccent)
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    if (idx < orderedApps.lastIndex) {
+                        HorizontalDivider(color = SubtleBorder.copy(alpha = 0.45f))
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun AppStatusCard(
+    app: AppUsageState,
+    isPinLocked: Boolean,
+    onCardClick: () -> Unit,
+    onToggleEnabled: (Boolean) -> Unit
+) {
+    Surface(
+        color = SurfaceCard,
+        shape = RoundedCornerShape(22.dp),
+        border = BorderStroke(
+            1.dp,
+            if (app.isAppBlocked) CoralActive.copy(alpha = 0.55f) else SubtleBorder
+        ),
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable { onCardClick() }
+    ) {
+        Column(
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    AppEmblem(pkg = app.packageName, active = app.isEnabled)
+                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(
+                            text = app.displayName,
+                            color = if (app.isEnabled) WarmCream else MutedSand,
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            fontFamily = GuardFont.uiFamily
+                        )
+                        Text(
+                            text = when {
+                                !app.isEnabled -> "Paused"
+                                app.isAppBlocked -> "App locked"
+                                app.isSectionBlocked -> "${app.sectionName} locked"
+                                else -> "Tap to edit limit"
+                            },
+                            color = if (app.isAppBlocked || app.isSectionBlocked) CoralActive else MutedSand,
+                            fontSize = 12.sp,
+                            fontFamily = GuardFont.uiFamily
+                        )
+                    }
+                }
+
+                Switch(
+                    checked = app.isEnabled,
+                    onCheckedChange = onToggleEnabled,
+                    colors = SwitchDefaults.colors(
+                        checkedThumbColor = WarmBlack,
+                        checkedTrackColor = if (isPinLocked) PeachAccent.copy(alpha = 0.45f) else PeachAccent,
+                        uncheckedThumbColor = MutedSand,
+                        uncheckedTrackColor = SurfaceElevated,
+                        uncheckedBorderColor = SubtleBorder
+                    )
+                )
+            }
+
+            if (app.isEnabled) {
+                if (app.hasSection) {
+                    UsageMeterRow(app.sectionName, app.sectionUsedMs, app.sectionLimitMs)
+                }
+                UsageMeterRow("Total app", app.totalUsedMs, app.totalLimitMs)
+            }
+        }
+    }
+}
+
+/**
+ * TAB 2: Tactile Timer Dial Console
+ */
+/**
+ * TAB 2: Tactile Timer Dial Console
  */
 @Composable
 fun TimerTab(
     state: GuardUiState,
     selectedPkg: String,
     onSelectPkg: (String) -> Unit,
-    onOpenLockTab: () -> Unit
+    onOpenShieldTab: () -> Unit
 ) {
     val context = LocalContext.current
     val view = LocalView.current
@@ -344,198 +712,264 @@ fun TimerTab(
         if (editingSection) (selectedApp?.sectionLimitMs ?: 15 * 60_000L)
         else (selectedApp?.totalLimitMs ?: 45 * 60_000L)
     }
+    val savedMinutes = (savedLimitMs / 60_000L).toInt().coerceIn(1, 180)
 
-    var dialedMinutes by remember(state.mode, selectedPkg, editingSection, savedLimitMs) {
-        mutableIntStateOf((savedLimitMs / 60_000L).toInt().coerceIn(1, 180))
+    var dialedMinutes by remember(state.mode, selectedPkg, editingSection, savedMinutes) {
+        mutableIntStateOf(savedMinutes)
     }
+    val hasUnsavedChanges = dialedMinutes != savedMinutes
 
     Column(
         modifier = Modifier.fillMaxSize(),
-        verticalArrangement = Arrangement.spacedBy(14.dp)
+        verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        // Mode Switcher
-        SegmentToggle(
-            leftLabel = "SEPARATE",
-            rightLabel = "COMBINED",
-            isLeftSelected = state.mode == TimerMode.SEPARATE,
-            onSelectLeft = {
-                if (state.isPinLocked) {
-                    GuardHaptics.reject(view)
-                    Toast.makeText(context, "Locked by Friend PIN", Toast.LENGTH_SHORT).show()
-                } else {
-                    GuardHaptics.tap(view)
-                    GuardStore.setTimerMode(context, TimerMode.SEPARATE)
-                }
-            },
-            onSelectRight = {
-                if (state.isPinLocked) {
-                    GuardHaptics.reject(view)
-                    Toast.makeText(context, "Locked by Friend PIN", Toast.LENGTH_SHORT).show()
-                } else {
-                    GuardHaptics.tap(view)
-                    GuardStore.setTimerMode(context, TimerMode.COMBINED)
-                }
-            },
-            modifier = Modifier.fillMaxWidth()
-        )
-
-        // App Picker (only in Separate mode)
-        if (state.mode == TimerMode.SEPARATE) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                AppChip("Instagram", selectedPkg == SectionDetector.INSTAGRAM, Modifier.weight(1f)) {
-                    GuardHaptics.tap(view)
-                    onSelectPkg(SectionDetector.INSTAGRAM)
-                }
-                AppChip("YouTube", selectedPkg == SectionDetector.YOUTUBE, Modifier.weight(1f)) {
-                    GuardHaptics.tap(view)
-                    onSelectPkg(SectionDetector.YOUTUBE)
-                }
-                AppChip("Reddit", selectedPkg == SectionDetector.REDDIT, Modifier.weight(1f)) {
-                    GuardHaptics.tap(view)
-                    onSelectPkg(SectionDetector.REDDIT)
-                }
-            }
-        }
-
-        // Unified Clock Card (Integrates Reels vs Full App toggle inside)
-        Surface(
-            color = SurfaceCard,
-            shape = RoundedCornerShape(26.dp),
-            border = BorderStroke(1.dp, SubtleBorder),
-            modifier = Modifier.fillMaxWidth()
+        // Scrollable upper deck -> gives all remaining space without EVER crushing the bottom Apply bar
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .weight(1f)
+                .verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            Column(
-                modifier = Modifier.padding(20.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(16.dp)
-            ) {
-                if (canEditSection) {
-                    SegmentToggle(
-                        leftLabel = if (state.mode == TimerMode.COMBINED) "REELS / SHORTS" else (selectedApp?.sectionName?.uppercase() ?: "REELS"),
-                        rightLabel = "FULL APP",
-                        isLeftSelected = editingSection,
-                        onSelectLeft = {
-                            GuardHaptics.tap(view)
-                            editingSection = true
-                        },
-                        onSelectRight = {
-                            GuardHaptics.tap(view)
-                            editingSection = false
-                        },
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                } else {
-                    Text(
-                        text = "REDDIT • FULL APP",
-                        color = MutedSand,
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.Bold,
-                        fontFamily = GuardFont.displayFamily
-                    )
-                }
+            SegmentToggle(
+                leftLabel = "Per app",
+                rightLabel = "Combined pool",
+                isLeftSelected = state.mode == TimerMode.SEPARATE,
+                onSelectLeft = {
+                    if (state.isPinLocked) {
+                        GuardHaptics.reject(view)
+                        Toast.makeText(context, "Locked by Friend PIN", Toast.LENGTH_SHORT).show()
+                    } else {
+                        GuardHaptics.tap(view)
+                        GuardStore.setTimerMode(context, TimerMode.SEPARATE)
+                    }
+                },
+                onSelectRight = {
+                    if (state.isPinLocked) {
+                        GuardHaptics.reject(view)
+                        Toast.makeText(context, "Locked by Friend PIN", Toast.LENGTH_SHORT).show()
+                    } else {
+                        GuardHaptics.tap(view)
+                        GuardStore.setTimerMode(context, TimerMode.COMBINED)
+                    }
+                },
+                modifier = Modifier.fillMaxWidth()
+            )
 
+            if (state.mode == TimerMode.SEPARATE) {
+                val selectorApps = listOf(
+                    SectionDetector.INSTAGRAM to "IG",
+                    SectionDetector.YOUTUBE to "YT",
+                    SectionDetector.REDDIT to "Reddit",
+                    SectionDetector.TWITTER to "X"
+                )
                 Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(18.dp)
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    StepCircleButton("-") {
-                        if (!state.isPinLocked && dialedMinutes > 1) {
-                            GuardHaptics.dialTick(view)
-                            dialedMinutes -= 1
-                        } else if (state.isPinLocked) {
-                            GuardHaptics.reject(view)
+                    selectorApps.forEach { (pkg, label) ->
+                        val isSelected = selectedPkg == pkg
+                        Surface(
+                            color = if (isSelected) SurfaceElevated else SurfaceCard,
+                            shape = RoundedCornerShape(16.dp),
+                            border = BorderStroke(1.dp, if (isSelected) PeachAccent else SubtleBorder),
+                            modifier = Modifier
+                                .weight(1f)
+                                .clickable {
+                                    GuardHaptics.tap(view)
+                                    onSelectPkg(pkg)
+                                }
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(vertical = 8.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(5.dp)
+                            ) {
+                                AppEmblem(pkg = pkg, active = isSelected, size = 28.dp)
+                                Text(
+                                    text = label,
+                                    color = if (isSelected) PeachAccent else MutedSand,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    fontFamily = GuardFont.uiFamily,
+                                    maxLines = 1,
+                                    softWrap = false
+                                )
+                            }
                         }
                     }
+                }
+            }
+
+            // Unified Clock Console Card
+            Surface(
+                color = SurfaceCard,
+                shape = RoundedCornerShape(24.dp),
+                border = BorderStroke(1.dp, SubtleBorder),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(
+                    modifier = Modifier.padding(16.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    if (canEditSection) {
+                        SegmentToggle(
+                            leftLabel = if (state.mode == TimerMode.COMBINED) {
+                                "Reels / Shorts"
+                            } else {
+                                selectedApp?.sectionName ?: "Reels"
+                            },
+                            rightLabel = "Full app",
+                            isLeftSelected = editingSection,
+                            onSelectLeft = {
+                                GuardHaptics.tap(view)
+                                editingSection = true
+                            },
+                            onSelectRight = {
+                                GuardHaptics.tap(view)
+                                editingSection = false
+                            },
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    } else {
+                        Text(
+                            text = "${selectedApp?.displayName?.uppercase() ?: "APP"} • DAILY LIMIT",
+                            color = MutedSand,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            fontFamily = GuardFont.uiFamily,
+                            letterSpacing = 0.8.sp
+                        )
+                    }
+
                     Text(
                         text = formatMinutesAsClock(dialedMinutes),
                         color = PeachAccent,
-                        fontSize = 52.sp,
-                        fontWeight = FontWeight.Black,
-                        fontFamily = GuardFont.displayFamily,
-                        letterSpacing = 2.sp
+                        fontSize = 48.sp,
+                        fontWeight = FontWeight.Bold,
+                        fontFamily = GuardFont.numberFamily,
+                        letterSpacing = 2.sp,
+                        maxLines = 1,
+                        softWrap = false
                     )
-                    StepCircleButton("+") {
-                        if (!state.isPinLocked && dialedMinutes < 180) {
-                            GuardHaptics.dialTick(view)
-                            dialedMinutes += 1
-                        } else if (state.isPinLocked) {
-                            GuardHaptics.reject(view)
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        StepCircleButton("−", enabled = !state.isPinLocked && dialedMinutes > 1) {
+                            if (!state.isPinLocked && dialedMinutes > 1) {
+                                GuardHaptics.dialTick(view)
+                                dialedMinutes -= 1
+                            } else if (state.isPinLocked) {
+                                GuardHaptics.reject(view)
+                            }
+                        }
+
+                        Text(
+                            text = if (hasUnsavedChanges) {
+                                "New: ${formatReadableLimit(dialedMinutes * 60_000L)} (was ${formatReadableLimit(savedLimitMs)})"
+                            } else {
+                                "HR : MIN • Saved (${formatReadableLimit(savedLimitMs)})"
+                            },
+                            color = if (hasUnsavedChanges) CoralActive else MutedSand,
+                            fontSize = 12.sp,
+                            fontWeight = if (hasUnsavedChanges) FontWeight.SemiBold else FontWeight.Normal,
+                            fontFamily = GuardFont.uiFamily,
+                            maxLines = 1,
+                            softWrap = false
+                        )
+
+                        StepCircleButton("+", enabled = !state.isPinLocked && dialedMinutes < 180) {
+                            if (!state.isPinLocked && dialedMinutes < 180) {
+                                GuardHaptics.dialTick(view)
+                                dialedMinutes += 1
+                            } else if (state.isPinLocked) {
+                                GuardHaptics.reject(view)
+                            }
                         }
                     }
-                }
 
-                // Minimal quick jumps (just 3 clean options)
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    listOf(15 to "15m", 45 to "45m", 60 to "1h").forEach { (mins, label) ->
-                        val active = dialedMinutes == mins
-                        Surface(
-                            color = if (active) SurfaceElevated else WarmBlack,
-                            shape = CircleShape,
-                            border = BorderStroke(1.dp, if (active) PeachAccent else SubtleBorder),
-                            modifier = Modifier.clickable {
-                                if (!state.isPinLocked) {
-                                    GuardHaptics.tap(view)
-                                    dialedMinutes = mins
-                                } else {
-                                    GuardHaptics.reject(view)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        listOf(15 to "15m", 30 to "30m", 45 to "45m", 60 to "1h").forEach { (mins, label) ->
+                            val active = dialedMinutes == mins
+                            Surface(
+                                color = if (active) SurfaceElevated else WarmBlack,
+                                shape = CircleShape,
+                                border = BorderStroke(1.dp, if (active) PeachAccent else SubtleBorder),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .clickable {
+                                        if (!state.isPinLocked) {
+                                            GuardHaptics.tap(view)
+                                            dialedMinutes = mins
+                                        } else {
+                                            GuardHaptics.reject(view)
+                                        }
+                                    }
+                            ) {
+                                Box(
+                                    modifier = Modifier.padding(vertical = 8.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(
+                                        text = label,
+                                        color = if (active) PeachAccent else MutedSand,
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        fontFamily = GuardFont.uiFamily,
+                                        maxLines = 1,
+                                        softWrap = false
+                                    )
                                 }
                             }
-                        ) {
-                            Text(
-                                text = label,
-                                color = if (active) PeachAccent else MutedSand,
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.Bold,
-                                fontFamily = GuardFont.displayFamily,
-                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 7.dp)
-                            )
                         }
                     }
                 }
             }
+
+            HorizontalTickFader(
+                valueMinutes = dialedMinutes,
+                minMinutes = 1,
+                maxMinutes = 180,
+                enabled = !state.isPinLocked,
+                onValueChange = { dialedMinutes = it },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(76.dp)
+            )
         }
 
-        // Tactile Horizontal Tick Bar
-        HorizontalTickFader(
-            valueMinutes = dialedMinutes,
-            minMinutes = 1,
-            maxMinutes = 180,
-            enabled = !state.isPinLocked,
-            onValueChange = { dialedMinutes = it },
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(82.dp)
-        )
-
-        Spacer(modifier = Modifier.weight(1f))
-
-        // Bottom Bar: Slide to Apply (or Unlock prompt if Friend PIN is active)
+        // Pinned outside the scroll container -> guaranteed full 62.dp height, zero compression
         if (state.isPinLocked) {
             Surface(
                 color = SurfaceElevated,
-                shape = RoundedCornerShape(22.dp),
+                shape = CircleShape,
                 border = BorderStroke(1.dp, CoralActive.copy(alpha = 0.6f)),
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(62.dp)
-                    .clickable { onOpenLockTab() }
+                    .clickable { onOpenShieldTab() }
             ) {
                 Box(contentAlignment = Alignment.Center) {
                     Text(
-                        text = "LOCKED BY FRIEND PIN • TAP TO UNLOCK",
+                        text = "Locked by Friend PIN • Tap to unlock",
                         color = CoralActive,
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.Bold,
-                        fontFamily = GuardFont.displayFamily
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        fontFamily = GuardFont.uiFamily
                     )
                 }
             }
         } else {
             SlideToApplyBar(
-                label = "SLIDE TO APPLY",
+                label = "Slide to apply",
+                highlight = hasUnsavedChanges,
                 onApply = {
                     val ms = dialedMinutes * 60_000L
                     if (state.mode == TimerMode.COMBINED) {
@@ -543,23 +977,28 @@ fun TimerTab(
                     } else {
                         GuardStore.updateAppLimit(context, selectedPkg, editingSection, ms)
                     }
-                    Toast.makeText(context, "Saved: ${formatMinutesAsClock(dialedMinutes)}", Toast.LENGTH_SHORT).show()
+                    Toast.makeText(
+                        context,
+                        "Limit saved: ${formatReadableLimit(ms)}",
+                        Toast.LENGTH_SHORT
+                    ).show()
                 }
             )
         }
     }
 }
-
 /**
- * TAB 2: Friend PIN Lock + System Health + Dev Tools
+ * TAB 3: Protection Shield & Friend PIN
  */
 @SuppressLint("BatteryLife")
 @Composable
-fun LockSettingsTab(state: GuardUiState) {
+fun ShieldTab(state: GuardUiState) {
     val context = LocalContext.current
     val view = LocalView.current
 
     var showPinDialog by remember { mutableStateOf(false) }
+    var showResetDialog by remember { mutableStateOf(false) }
+    val detectedBrowsers = remember { BrowserDetector.getInstalledBrowsers(context, forceRefresh = true) }
 
     Column(
         modifier = Modifier
@@ -567,10 +1006,9 @@ fun LockSettingsTab(state: GuardUiState) {
             .verticalScroll(rememberScrollState()),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
-        // 1. Friend PIN Lock Card
         Surface(
             color = SurfaceCard,
-            shape = RoundedCornerShape(22.dp),
+            shape = RoundedCornerShape(24.dp),
             border = BorderStroke(1.dp, if (state.isPinLocked) PeachAccent else SubtleBorder),
             modifier = Modifier.fillMaxWidth()
         ) {
@@ -584,30 +1022,37 @@ fun LockSettingsTab(state: GuardUiState) {
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
-                        text = "FRIEND PIN LOCK",
+                        text = "Friend PIN Lock",
                         color = WarmCream,
-                        fontSize = 14.sp,
+                        fontSize = 16.sp,
                         fontWeight = FontWeight.Bold,
-                        fontFamily = GuardFont.displayFamily
+                        fontFamily = GuardFont.uiFamily
                     )
-                    Text(
-                        text = if (state.isPinLocked) "LOCKED" else "OFF",
-                        color = if (state.isPinLocked) PeachAccent else MutedSand,
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.Bold,
-                        fontFamily = GuardFont.displayFamily
-                    )
+                    Surface(
+                        color = if (state.isPinLocked) PeachAccent else SurfaceElevated,
+                        shape = CircleShape
+                    ) {
+                        Text(
+                            text = if (state.isPinLocked) "Locked" else "Off",
+                            color = if (state.isPinLocked) WarmBlack else MutedSand,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            fontFamily = GuardFont.uiFamily,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                        )
+                    }
                 }
 
                 Text(
                     text = if (state.isPinLocked) {
-                        "Timers, toggles, and Guard's Android Settings pages are locked until your friend enters the PIN."
+                        "Limits, toggles, resets, and Guard's Android permission pages are locked until your friend enters the PIN."
                     } else {
-                        "Have a friend set a 4-digit PIN so you can't raise limits, reset usage, or disable Guard in Settings."
+                        "Let a friend set a 4-digit PIN so you can't edit limits, toggle apps off, or disable Guard in Settings."
                     },
                     color = MutedSand,
                     fontSize = 13.sp,
-                    lineHeight = 19.sp
+                    lineHeight = 19.sp,
+                    fontFamily = GuardFont.uiFamily
                 )
 
                 Button(
@@ -625,49 +1070,53 @@ fun LockSettingsTab(state: GuardUiState) {
                         .height(50.dp)
                 ) {
                     Text(
-                        text = if (state.isPinLocked) "UNLOCK WITH PIN" else "SET FRIEND PIN",
-                        fontSize = 12.sp,
+                        text = if (state.isPinLocked) "Unlock with PIN" else "Set Friend PIN",
+                        fontSize = 14.sp,
                         fontWeight = FontWeight.Bold,
-                        fontFamily = GuardFont.displayFamily
+                        fontFamily = GuardFont.uiFamily
                     )
                 }
             }
         }
 
-        // 2. System Health (Fixes Samsung auto-disabling Accessibility!)
         Surface(
             color = SurfaceCard,
-            shape = RoundedCornerShape(22.dp),
+            shape = RoundedCornerShape(24.dp),
             border = BorderStroke(1.dp, SubtleBorder),
             modifier = Modifier.fillMaxWidth()
         ) {
             Column(
                 modifier = Modifier.padding(20.dp),
-                verticalArrangement = Arrangement.spacedBy(14.dp)
+                verticalArrangement = Arrangement.spacedBy(16.dp)
             ) {
                 Text(
-                    text = "SYSTEM HEALTH",
+                    text = "PROTECTION HEALTH",
                     color = MutedSand,
                     fontSize = 11.sp,
-                    fontWeight = FontWeight.Bold,
-                    fontFamily = GuardFont.displayFamily
+                    fontWeight = FontWeight.SemiBold,
+                    fontFamily = GuardFont.uiFamily,
+                    letterSpacing = 0.8.sp
                 )
 
                 HealthRow(
                     title = "Accessibility Engine",
+                    subtitle = "Detects Reels, Shorts & browser URLs",
                     ok = state.serviceRunning,
-                    okLabel = "ON",
-                    badLabel = "TURN ON"
+                    okLabel = "On",
+                    badLabel = "Enable"
                 ) {
                     GuardHaptics.tap(view)
                     context.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
                 }
 
+                HorizontalDivider(color = SubtleBorder.copy(alpha = 0.5f))
+
                 HealthRow(
                     title = "Lock Shield Overlay",
+                    subtitle = "Covers blocked apps & sites cleanly",
                     ok = state.overlayGranted,
-                    okLabel = "ON",
-                    badLabel = "TURN ON"
+                    okLabel = "On",
+                    badLabel = "Enable"
                 ) {
                     GuardHaptics.tap(view)
                     val intent = Intent(
@@ -677,11 +1126,14 @@ fun LockSettingsTab(state: GuardUiState) {
                     context.startActivity(intent)
                 }
 
+                HorizontalDivider(color = SubtleBorder.copy(alpha = 0.5f))
+
                 HealthRow(
-                    title = "Battery Unrestricted",
+                    title = "Background Battery",
+                    subtitle = "Prevents Samsung from killing Guard",
                     ok = state.batteryUnrestricted,
-                    okLabel = "SAFE",
-                    badLabel = "FIX KILL"
+                    okLabel = "Safe",
+                    badLabel = "Fix"
                 ) {
                     GuardHaptics.tap(view)
                     runCatching {
@@ -695,78 +1147,48 @@ fun LockSettingsTab(state: GuardUiState) {
                     }
                 }
 
+                HorizontalDivider(color = SubtleBorder.copy(alpha = 0.5f))
+
                 HealthRow(
-                    title = "Retro Font File",
-                    ok = GuardFont.isCustomLoaded,
-                    okLabel = "LOADED",
-                    badLabel = "MISSING"
+                    title = "Browsers Watched",
+                    subtitle = "Blocks IG, YT, Reddit & X on web",
+                    ok = detectedBrowsers.isNotEmpty(),
+                    okLabel = "${detectedBrowsers.size} active",
+                    badLabel = "None"
                 ) {
-                    val msg = if (GuardFont.isCustomLoaded) {
-                        "silkscreen_bold.ttf active"
-                    } else {
-                        "Place silkscreen_bold.ttf in app/res/font/"
-                    }
-                    Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
+                    GuardHaptics.tap(view)
+                    Toast.makeText(
+                        context,
+                        "Watching: ${detectedBrowsers.joinToString(", ")}",
+                        Toast.LENGTH_LONG
+                    ).show()
                 }
             }
         }
 
-        // 3. Tools (Disabled while Friend PIN is active)
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        OutlinedButton(
+            onClick = {
+                if (state.isPinLocked) {
+                    GuardHaptics.reject(view)
+                    Toast.makeText(context, "Locked by Friend PIN", Toast.LENGTH_SHORT).show()
+                } else {
+                    GuardHaptics.tap(view)
+                    showResetDialog = true
+                }
+            },
+            shape = RoundedCornerShape(18.dp),
+            border = BorderStroke(1.dp, SubtleBorder),
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(52.dp)
         ) {
-            OutlinedButton(
-                onClick = {
-                    if (state.isPinLocked) {
-                        GuardHaptics.reject(view)
-                        Toast.makeText(context, "Locked by Friend PIN", Toast.LENGTH_SHORT).show()
-                    } else {
-                        GuardHaptics.confirm(view)
-                        GuardStore.resetTodayUsage(context)
-                        Toast.makeText(context, "Today's usage cleared", Toast.LENGTH_SHORT).show()
-                    }
-                },
-                shape = RoundedCornerShape(16.dp),
-                border = BorderStroke(1.dp, SubtleBorder),
-                modifier = Modifier
-                    .weight(1f)
-                    .height(48.dp)
-            ) {
-                Text(
-                    text = "RESET TODAY",
-                    color = if (state.isPinLocked) MutedSand else WarmCream,
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.Bold,
-                    fontFamily = GuardFont.displayFamily
-                )
-            }
-
-            OutlinedButton(
-                onClick = {
-                    if (state.isPinLocked) {
-                        GuardHaptics.reject(view)
-                        Toast.makeText(context, "Locked by Friend PIN", Toast.LENGTH_SHORT).show()
-                    } else {
-                        GuardHaptics.confirm(view)
-                        GuardStore.applyQuickTestLimits(context)
-                        Toast.makeText(context, "Test limits: 15s / 45s", Toast.LENGTH_SHORT).show()
-                    }
-                },
-                shape = RoundedCornerShape(16.dp),
-                border = BorderStroke(1.dp, if (state.isPinLocked) SubtleBorder else PeachAccent.copy(alpha = 0.6f)),
-                modifier = Modifier
-                    .weight(1f)
-                    .height(48.dp)
-            ) {
-                Text(
-                    text = "TEST 15s/45s",
-                    color = if (state.isPinLocked) MutedSand else PeachAccent,
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.Bold,
-                    fontFamily = GuardFont.displayFamily
-                )
-            }
+            Text(
+                text = "Reset Today's Usage",
+                color = if (state.isPinLocked) MutedSand else WarmCream,
+                fontSize = 13.sp,
+                fontWeight = FontWeight.SemiBold,
+                fontFamily = GuardFont.uiFamily
+            )
         }
     }
 
@@ -793,11 +1215,24 @@ fun LockSettingsTab(state: GuardUiState) {
             }
         )
     }
+
+    if (showResetDialog) {
+        ConfirmResetDialog(
+            onDismiss = { showResetDialog = false },
+            onConfirm = {
+                GuardHaptics.confirm(view)
+                GuardStore.resetTodayUsage(context)
+                showResetDialog = false
+                Toast.makeText(context, "Today's usage cleared", Toast.LENGTH_SHORT).show()
+            }
+        )
+    }
 }
 
 @Composable
 fun HealthRow(
     title: String,
+    subtitle: String,
     ok: Boolean,
     okLabel: String,
     badLabel: String,
@@ -810,7 +1245,22 @@ fun HealthRow(
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Text(title, color = WarmCream, fontSize = 14.sp)
+        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(
+                text = title,
+                color = WarmCream,
+                fontSize = 14.sp,
+                fontWeight = FontWeight.Medium,
+                fontFamily = GuardFont.uiFamily
+            )
+            Text(
+                text = subtitle,
+                color = MutedSand,
+                fontSize = 12.sp,
+                fontFamily = GuardFont.uiFamily
+            )
+        }
+        Spacer(modifier = Modifier.width(12.dp))
         Surface(
             color = if (ok) SurfaceElevated else CoralActive,
             shape = CircleShape
@@ -818,593 +1268,13 @@ fun HealthRow(
             Text(
                 text = if (ok) okLabel else badLabel,
                 color = if (ok) PeachAccent else WarmBlack,
-                fontSize = 10.sp,
-                fontWeight = FontWeight.Bold,
-                fontFamily = GuardFont.displayFamily,
+                fontSize = 11.sp,
+                fontWeight = FontWeight.SemiBold,
+                fontFamily = GuardFont.uiFamily,
+                maxLines = 1,
+                softWrap = false,
                 modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp)
             )
         }
     }
-}
-
-/**
- * Tactile 4-digit PIN Keypad Dialog (Set with 2-step confirmation OR Unlock)
- */
-@Composable
-fun FriendPinDialog(
-    isUnlocking: Boolean,
-    onDismiss: () -> Unit,
-    onPinSet: (String) -> Unit,
-    onAttemptUnlock: (String) -> Boolean
-) {
-    val view = LocalView.current
-    var entered by remember { mutableStateOf("") }
-    var firstPin by remember { mutableStateOf<String?>(null) }
-    var errorMsg by remember { mutableStateOf<String?>(null) }
-
-    val headline = when {
-        isUnlocking -> "ENTER FRIEND PIN"
-        firstPin == null -> "SET 4-DIGIT PIN"
-        else -> "CONFIRM PIN"
-    }
-
-    Dialog(onDismissRequest = onDismiss) {
-        Surface(
-            color = SurfaceCard,
-            shape = RoundedCornerShape(26.dp),
-            border = BorderStroke(1.dp, SubtleBorder),
-            modifier = Modifier.fillMaxWidth()
-        ) {
-            Column(
-                modifier = Modifier.padding(22.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(16.dp)
-            ) {
-                Text(
-                    text = headline,
-                    color = WarmCream,
-                    fontSize = 15.sp,
-                    fontWeight = FontWeight.Bold,
-                    fontFamily = GuardFont.displayFamily
-                )
-
-                // 4 PIN Dots
-                Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-                    for (i in 0 until 4) {
-                        Box(
-                            modifier = Modifier
-                                .size(16.dp)
-                                .clip(CircleShape)
-                                .background(if (i < entered.length) PeachAccent else SurfaceElevated)
-                                .border(1.dp, if (i < entered.length) PeachAccent else SubtleBorder, CircleShape)
-                        )
-                    }
-                }
-
-                if (errorMsg != null) {
-                    Text(
-                        text = errorMsg!!,
-                        color = CoralActive,
-                        fontSize = 11.sp,
-                        fontFamily = GuardFont.displayFamily
-                    )
-                }
-
-                // Keypad Grid
-                val rows = listOf(
-                    listOf("1", "2", "3"),
-                    listOf("4", "5", "6"),
-                    listOf("7", "8", "9"),
-                    listOf("CLR", "0", "⌫")
-                )
-
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    rows.forEach { row ->
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(10.dp)
-                        ) {
-                            row.forEach { key ->
-                                Surface(
-                                    color = SurfaceElevated,
-                                    shape = RoundedCornerShape(16.dp),
-                                    border = BorderStroke(1.dp, SubtleBorder),
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .height(54.dp)
-                                        .clickable {
-                                            GuardHaptics.tap(view)
-                                            errorMsg = null
-                                            when (key) {
-                                                "CLR" -> entered = ""
-                                                "⌫" -> if (entered.isNotEmpty()) entered = entered.dropLast(1)
-                                                else -> {
-                                                    if (entered.length < 4) {
-                                                        entered += key
-                                                        if (entered.length == 4) {
-                                                            if (isUnlocking) {
-                                                                if (!onAttemptUnlock(entered)) {
-                                                                    errorMsg = "WRONG PIN"
-                                                                    entered = ""
-                                                                }
-                                                            } else if (firstPin == null) {
-                                                                firstPin = entered
-                                                                entered = ""
-                                                            } else if (firstPin == entered) {
-                                                                onPinSet(entered)
-                                                            } else {
-                                                                GuardHaptics.reject(view)
-                                                                errorMsg = "PINS DIDN'T MATCH"
-                                                                firstPin = null
-                                                                entered = ""
-                                                            }
-                                                        }
-                                                    }
-                                                }
-                                            }
-                                        }
-                                ) {
-                                    Box(contentAlignment = Alignment.Center) {
-                                        Text(
-                                            text = key,
-                                            color = if (key == "CLR" || key == "⌫") MutedSand else WarmCream,
-                                            fontSize = if (key == "CLR") 11.sp else 18.sp,
-                                            fontWeight = FontWeight.Bold,
-                                            fontFamily = GuardFont.displayFamily
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-
-                TextButton(onClick = onDismiss) {
-                    Text(
-                        text = "CANCEL",
-                        color = MutedSand,
-                        fontSize = 11.sp,
-                        fontFamily = GuardFont.displayFamily
-                    )
-                }
-            }
-        }
-    }
-}
-
-@Composable
-fun HorizontalTickFader(
-    valueMinutes: Int,
-    minMinutes: Int,
-    maxMinutes: Int,
-    enabled: Boolean,
-    onValueChange: (Int) -> Unit,
-    modifier: Modifier = Modifier
-) {
-    val view = LocalView.current
-    var widthPx by remember { mutableFloatStateOf(1f) }
-    var lastEmitted by remember { mutableIntStateOf(valueMinutes) }
-    val currentOnChange by rememberUpdatedState(onValueChange)
-    val isEnabled by rememberUpdatedState(enabled)
-
-    LaunchedEffect(valueMinutes) { lastEmitted = valueMinutes }
-
-    val fraction = ((valueMinutes - minMinutes).toFloat() / (maxMinutes - minMinutes)).coerceIn(0f, 1f)
-
-    fun updateFromX(x: Float) {
-        if (!isEnabled) return
-        val frac = (x / widthPx).coerceIn(0f, 1f)
-        val newVal = (minMinutes + frac * (maxMinutes - minMinutes)).roundToInt().coerceIn(minMinutes, maxMinutes)
-        if (newVal != lastEmitted) {
-            lastEmitted = newVal
-            GuardHaptics.dialTick(view)
-            currentOnChange(newVal)
-        }
-    }
-
-    Box(
-        modifier = modifier
-            .clip(RoundedCornerShape(22.dp))
-            .background(SurfaceCard)
-            .border(1.dp, SubtleBorder, RoundedCornerShape(22.dp))
-            .onSizeChanged { widthPx = it.width.toFloat().coerceAtLeast(1f) }
-            .pointerInput(Unit) { detectTapGestures { offset -> updateFromX(offset.x) } }
-            .pointerInput(Unit) {
-                detectHorizontalDragGestures { change, _ ->
-                    change.consume()
-                    updateFromX(change.position.x)
-                }
-            }
-            .padding(horizontal = 18.dp, vertical = 16.dp)
-    ) {
-        Canvas(modifier = Modifier.fillMaxSize()) {
-            val tickCount = 31
-            val activeIndex = (fraction * (tickCount - 1)).roundToInt()
-            val spacing = size.width / (tickCount - 1)
-
-            for (i in 0 until tickCount) {
-                val x = i * spacing
-                val isActive = i == activeIndex
-                val isMajor = i % 5 == 0
-                val strokeWidth = if (isActive) 6.dp.toPx() else 2.dp.toPx()
-                val verticalInset = when {
-                    isActive -> 0f
-                    isMajor -> 6.dp.toPx()
-                    else -> 12.dp.toPx()
-                }
-                val color = when {
-                    isActive -> if (enabled) CoralActive else MutedSand
-                    i < activeIndex -> PeachAccent.copy(alpha = if (enabled) 0.55f else 0.25f)
-                    else -> SubtleBorder
-                }
-
-                drawRoundRect(
-                    color = color,
-                    topLeft = Offset(x - strokeWidth / 2f, verticalInset),
-                    size = Size(strokeWidth, size.height - verticalInset * 2f),
-                    cornerRadius = CornerRadius(strokeWidth / 2f, strokeWidth / 2f)
-                )
-            }
-        }
-    }
-}
-
-@Composable
-fun SlideToApplyBar(label: String, onApply: () -> Unit) {
-    val view = LocalView.current
-    val density = LocalDensity.current
-    val currentOnApply by rememberUpdatedState(onApply)
-
-    val thumbWidthDp = 62.dp
-    val padDp = 8.dp
-    val thumbWidthPx = with(density) { thumbWidthDp.toPx() }
-    val padPx = with(density) { padDp.toPx() }
-
-    var trackWidthPx by remember { mutableFloatStateOf(0f) }
-    val maxDragPx = (trackWidthPx - thumbWidthPx - padPx * 2f).coerceAtLeast(1f)
-
-    var rawOffsetPx by remember { mutableFloatStateOf(0f) }
-    var isDragging by remember { mutableStateOf(false) }
-    var tickedHalfway by remember { mutableStateOf(false) }
-    var justSaved by remember { mutableStateOf(false) }
-
-    val animatedOffsetPx by animateFloatAsState(targetValue = rawOffsetPx, label = "slideOffset")
-    val displayOffsetPx = if (isDragging) rawOffsetPx else animatedOffsetPx
-    val progress = (displayOffsetPx / maxDragPx).coerceIn(0f, 1f)
-
-    LaunchedEffect(justSaved) {
-        if (justSaved) {
-            delay(900L)
-            justSaved = false
-        }
-    }
-
-    Box(
-        modifier = Modifier
-            .fillMaxWidth()
-            .height(62.dp)
-            .clip(RoundedCornerShape(22.dp))
-            .background(SurfaceCard)
-            .border(
-                width = 1.dp,
-                color = if (justSaved || progress > 0.8f) PeachAccent else SubtleBorder,
-                shape = RoundedCornerShape(22.dp)
-            )
-            .onSizeChanged { trackWidthPx = it.width.toFloat() }
-    ) {
-        Box(
-            modifier = Modifier
-                .fillMaxHeight()
-                .fillMaxWidth(fraction = if (justSaved) 1f else progress)
-                .background(PeachAccent.copy(alpha = if (justSaved) 0.25f else 0.16f))
-        )
-
-        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-            Text(
-                text = if (justSaved) "APPLIED ✓" else "$label  >>>",
-                color = if (justSaved) PeachAccent else WarmCream.copy(alpha = (1f - progress * 0.8f).coerceAtLeast(0.2f)),
-                fontSize = 12.sp,
-                fontWeight = FontWeight.Bold,
-                fontFamily = GuardFont.displayFamily,
-                letterSpacing = 1.5.sp
-            )
-        }
-
-        Box(
-            modifier = Modifier
-                .align(Alignment.CenterStart)
-                .padding(horizontal = padDp)
-                .offset { IntOffset(displayOffsetPx.roundToInt(), 0) }
-                .size(width = thumbWidthDp, height = 46.dp)
-                .clip(RoundedCornerShape(16.dp))
-                .background(if (justSaved) PeachAccent else WarmCream)
-                .pointerInput(maxDragPx) {
-                    detectHorizontalDragGestures(
-                        onDragStart = {
-                            isDragging = true
-                            tickedHalfway = false
-                            GuardHaptics.tap(view)
-                        },
-                        onHorizontalDrag = { change, dragAmount ->
-                            change.consume()
-                            val next = (rawOffsetPx + dragAmount).coerceIn(0f, maxDragPx)
-                            rawOffsetPx = next
-                            if (!tickedHalfway && next >= maxDragPx * 0.5f) {
-                                tickedHalfway = true
-                                GuardHaptics.dialTick(view)
-                            }
-                        },
-                        onDragEnd = {
-                            isDragging = false
-                            if (rawOffsetPx >= maxDragPx * 0.78f) {
-                                GuardHaptics.confirm(view)
-                                justSaved = true
-                                currentOnApply()
-                            }
-                            rawOffsetPx = 0f
-                        },
-                        onDragCancel = {
-                            isDragging = false
-                            rawOffsetPx = 0f
-                        }
-                    )
-                },
-            contentAlignment = Alignment.Center
-        ) {
-            Canvas(modifier = Modifier.size(15.dp)) {
-                val path = Path().apply {
-                    moveTo(2f, 0f)
-                    lineTo(size.width, size.height / 2f)
-                    lineTo(2f, size.height)
-                    close()
-                }
-                drawPath(path, color = WarmBlack)
-            }
-        }
-    }
-}
-
-@Composable
-fun StepCircleButton(symbol: String, onClick: () -> Unit) {
-    Surface(
-        color = SurfaceElevated,
-        shape = CircleShape,
-        border = BorderStroke(1.dp, SubtleBorder),
-        modifier = Modifier
-            .size(38.dp)
-            .clickable { onClick() }
-    ) {
-        Box(contentAlignment = Alignment.Center) {
-            Text(
-                text = symbol,
-                color = WarmCream,
-                fontSize = 18.sp,
-                fontWeight = FontWeight.Bold,
-                fontFamily = GuardFont.displayFamily
-            )
-        }
-    }
-}
-
-@Composable
-fun AppStatusCard(
-    app: AppUsageState,
-    isPinLocked: Boolean,
-    onCardClick: () -> Unit,
-    onToggleEnabled: (Boolean) -> Unit
-) {
-    Surface(
-        color = SurfaceCard,
-        shape = RoundedCornerShape(22.dp),
-        border = BorderStroke(1.dp, SubtleBorder),
-        modifier = Modifier
-            .fillMaxWidth()
-            .clickable { onCardClick() }
-    ) {
-        Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    Text(
-                        text = app.displayName,
-                        color = WarmCream,
-                        fontSize = 16.sp,
-                        fontWeight = FontWeight.Bold,
-                        fontFamily = GuardFont.displayFamily
-                    )
-                    if (app.isAppBlocked || app.isSectionBlocked) {
-                        Text(
-                            text = if (app.isAppBlocked) "LOCKED" else "${app.sectionName.uppercase()} OUT",
-                            color = CoralActive,
-                            fontSize = 10.sp,
-                            fontWeight = FontWeight.Bold,
-                            fontFamily = GuardFont.displayFamily
-                        )
-                    }
-                }
-
-                Switch(
-                    checked = app.isEnabled,
-                    onCheckedChange = onToggleEnabled,
-                    colors = SwitchDefaults.colors(
-                        checkedThumbColor = WarmBlack,
-                        checkedTrackColor = if (isPinLocked) PeachAccent.copy(alpha = 0.5f) else PeachAccent,
-                        uncheckedThumbColor = MutedSand,
-                        uncheckedTrackColor = SurfaceElevated
-                    )
-                )
-            }
-
-            if (app.hasSection) {
-                UsageMeterRow(app.sectionName, app.sectionUsedMs, app.sectionLimitMs)
-            }
-            UsageMeterRow("Total", app.totalUsedMs, app.totalLimitMs)
-        }
-    }
-}
-
-@Composable
-fun UsageMeterRow(label: String, usedMs: Long, limitMs: Long) {
-    val progress = (usedMs.toFloat() / limitMs.coerceAtLeast(1L)).coerceIn(0f, 1f)
-    Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween
-        ) {
-            Text(label, color = MutedSand, fontSize = 12.sp)
-            Text(
-                text = "${formatMs(usedMs)} / ${formatMs(limitMs)}",
-                color = PeachAccent,
-                fontSize = 11.sp,
-                fontWeight = FontWeight.Bold,
-                fontFamily = GuardFont.displayFamily
-            )
-        }
-        LinearProgressIndicator(
-            progress = { progress },
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(6.dp)
-                .clip(CircleShape),
-            color = if (progress >= 1f) CoralActive else PeachAccent,
-            trackColor = SurfaceElevated
-        )
-    }
-}
-
-@Composable
-fun SegmentToggle(
-    leftLabel: String,
-    rightLabel: String,
-    isLeftSelected: Boolean,
-    onSelectLeft: () -> Unit,
-    onSelectRight: () -> Unit,
-    modifier: Modifier = Modifier
-) {
-    Row(
-        modifier = modifier
-            .clip(RoundedCornerShape(14.dp))
-            .background(WarmBlack)
-            .border(1.dp, SubtleBorder, RoundedCornerShape(14.dp))
-            .padding(3.dp)
-    ) {
-        Box(
-            modifier = Modifier
-                .weight(1f)
-                .clip(RoundedCornerShape(11.dp))
-                .background(if (isLeftSelected) PeachAccent else Color.Transparent)
-                .clickable { onSelectLeft() }
-                .padding(vertical = 9.dp),
-            contentAlignment = Alignment.Center
-        ) {
-            Text(
-                text = leftLabel,
-                color = if (isLeftSelected) WarmBlack else MutedSand,
-                fontSize = 10.sp,
-                fontWeight = FontWeight.Bold,
-                fontFamily = GuardFont.displayFamily
-            )
-        }
-        Box(
-            modifier = Modifier
-                .weight(1f)
-                .clip(RoundedCornerShape(11.dp))
-                .background(if (!isLeftSelected) PeachAccent else Color.Transparent)
-                .clickable { onSelectRight() }
-                .padding(vertical = 9.dp),
-            contentAlignment = Alignment.Center
-        ) {
-            Text(
-                text = rightLabel,
-                color = if (!isLeftSelected) WarmBlack else MutedSand,
-                fontSize = 10.sp,
-                fontWeight = FontWeight.Bold,
-                fontFamily = GuardFont.displayFamily
-            )
-        }
-    }
-}
-
-@Composable
-fun AppChip(label: String, selected: Boolean, modifier: Modifier = Modifier, onClick: () -> Unit) {
-    Surface(
-        color = if (selected) SurfaceElevated else SurfaceCard,
-        shape = RoundedCornerShape(14.dp),
-        border = BorderStroke(1.dp, if (selected) PeachAccent else SubtleBorder),
-        modifier = modifier.clickable { onClick() }
-    ) {
-        Box(
-            modifier = Modifier.padding(vertical = 10.dp),
-            contentAlignment = Alignment.Center
-        ) {
-            Text(
-                text = label,
-                color = if (selected) PeachAccent else MutedSand,
-                fontSize = 10.sp,
-                fontWeight = FontWeight.Bold,
-                fontFamily = GuardFont.displayFamily
-            )
-        }
-    }
-}
-
-@Composable
-fun BottomPillNav(selectedTab: Int, onSelectTab: (Int) -> Unit) {
-    Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-        Surface(
-            color = SurfaceCard,
-            shape = CircleShape,
-            border = BorderStroke(1.dp, SubtleBorder)
-        ) {
-            Row(
-                modifier = Modifier.padding(5.dp),
-                horizontalArrangement = Arrangement.spacedBy(4.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                NavPillItem("STATUS", selectedTab == 0) { onSelectTab(0) }
-                NavPillItem("TIMER", selectedTab == 1) { onSelectTab(1) }
-                NavPillItem("LOCK", selectedTab == 2) { onSelectTab(2) }
-            }
-        }
-    }
-}
-
-@Composable
-fun NavPillItem(label: String, selected: Boolean, onClick: () -> Unit) {
-    Box(
-        modifier = Modifier
-            .clip(CircleShape)
-            .background(if (selected) PeachAccent else Color.Transparent)
-            .clickable { onClick() }
-            .padding(horizontal = 20.dp, vertical = 10.dp),
-        contentAlignment = Alignment.Center
-    ) {
-        Text(
-            text = label,
-            color = if (selected) WarmBlack else PeachAccent,
-            fontSize = 11.sp,
-            fontWeight = FontWeight.Bold,
-            fontFamily = GuardFont.displayFamily,
-            letterSpacing = 1.sp
-        )
-    }
-}
-
-private fun formatMinutesAsClock(totalMinutes: Int): String {
-    val hours = totalMinutes / 60
-    val mins = totalMinutes % 60
-    return "%02d:%02d".format(hours, mins)
-}
-
-private fun formatMs(ms: Long): String {
-    val totalSec = ms / 1000
-    val min = totalSec / 60
-    val sec = totalSec % 60
-    return "%02d:%02d".format(min, sec)
 }

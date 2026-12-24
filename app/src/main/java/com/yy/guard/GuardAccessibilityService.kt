@@ -10,6 +10,8 @@ import android.graphics.Rect
 import android.media.AudioAttributes
 import android.media.AudioFocusRequest
 import android.media.AudioManager
+import android.net.Uri
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
@@ -26,16 +28,18 @@ class GuardAccessibilityService : AccessibilityService() {
     private data class ActiveSession(
         val pkg: String,
         val appSessionStartMs: Long,
+        var sourceBrowserPkg: String? = null,
         var inSection: Boolean = false,
         var sectionSessionStartMs: Long = 0L,
         var appDeadline: Runnable? = null,
         var sectionDeadline: Runnable? = null
     )
 
-    private data class VisibleWindowData(
-        val root: AccessibilityNodeInfo,
-        val bounds: Rect,
-        val isPiP: Boolean
+    private data class VisibleTarget(
+        val mappedPkg: String,
+        val inSection: Boolean,
+        val isPiP: Boolean,
+        val sourceBrowserPkg: String? = null
     )
 
     private val settingsPackages = setOf(
@@ -47,6 +51,7 @@ class GuardAccessibilityService : AccessibilityService() {
 
     private val handler = Handler(Looper.getMainLooper())
     private val activeSessions = mutableMapOf<String, ActiveSession>()
+    private val lastBrowserMatch = mutableMapOf<String, BrowserDetector.WebMatch>()
 
     private var lastContentCheckMs: Long = 0L
     private val lastSectionKickMs = mutableMapOf<String, Long>()
@@ -59,7 +64,8 @@ class GuardAccessibilityService : AccessibilityService() {
         override fun onReceive(context: Context?, intent: Intent?) {
             if (intent?.action == Intent.ACTION_SCREEN_OFF) {
                 runCatching {
-                    GuardOverlayManager.hide(this@GuardAccessibilityService)
+                    GuardOverlayManager.hideAll(this@GuardAccessibilityService)
+                    lastBrowserMatch.clear()
                     exitAllApps()
                 }
             }
@@ -72,6 +78,7 @@ class GuardAccessibilityService : AccessibilityService() {
             GuardFont.init(this)
             GuardStore.init(this)
             GuardStore.setServiceRunning(true)
+            BrowserDetector.getInstalledBrowsers(this, forceRefresh = true)
 
             ContextCompat.registerReceiver(
                 this,
@@ -88,7 +95,6 @@ class GuardAccessibilityService : AccessibilityService() {
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         if (event == null) return
-        // Crash armor: a single bad Samsung window event must NEVER crash and disable the service
         runCatching { handleEvent(event) }
             .onFailure { Log.e("GuardEngine", "Safe-caught event error", it) }
     }
@@ -97,7 +103,8 @@ class GuardAccessibilityService : AccessibilityService() {
         val type = event.eventType
         val eventPkg = event.packageName?.toString()
 
-        if (GuardOverlayManager.isShowing && eventPkg == packageName) return
+        // Ignore events fired by our own full-screen overlay or row shield
+        if (GuardOverlayManager.isAnyShowing && eventPkg == packageName) return
 
         if (type == AccessibilityEvent.TYPE_WINDOWS_CHANGED ||
             type == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED
@@ -113,14 +120,25 @@ class GuardAccessibilityService : AccessibilityService() {
         }
 
         if (type == AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED) {
-            val isWatched = eventPkg != null && (
-                    eventPkg in SectionDetector.TRACKED_APPS ||
-                            (GuardStore.isPinLocked(this) && eventPkg in settingsPackages)
-                    )
-            if (!isWatched) return
+            val browsers = BrowserDetector.getInstalledBrowsers(this)
+            val inSettings = GuardStore.isPinLocked(this) && eventPkg in settingsPackages
+            val inBrowser = eventPkg in browsers
+            val inTrackedApp = eventPkg in SectionDetector.TRACKED_APPS
+
+            if (!inTrackedApp && !inBrowser && !inSettings) return
+
+            // Adaptive battery throttle:
+            // - Settings scrolling (for smooth row shield): 120ms
+            // - Tracked apps or active blocked web tab: 400ms
+            // - Safe website browsing (studying/reading): 750ms
+            val throttleMs = when {
+                inSettings -> 120L
+                inBrowser && lastBrowserMatch[eventPkg] == null -> 750L
+                else -> 400L
+            }
 
             val now = SystemClock.elapsedRealtime()
-            if (now - lastContentCheckMs < 400L) return
+            if (now - lastContentCheckMs < throttleMs) return
             lastContentCheckMs = now
 
             syncVisibleWindows()
@@ -129,7 +147,10 @@ class GuardAccessibilityService : AccessibilityService() {
 
     private fun syncVisibleWindows() {
         val allWindows = windows ?: return
-        val visibleTracked = mutableMapOf<String, VisibleWindowData>()
+        val browsers = BrowserDetector.getInstalledBrowsers(this)
+
+        val visibleTargets = mutableMapOf<String, VisibleTarget>()
+        val visibleBrowsers = mutableSetOf<String>()
         var hasSafeAppVisible = false
         var settingsRoot: AccessibilityNodeInfo? = null
 
@@ -138,39 +159,93 @@ class GuardAccessibilityService : AccessibilityService() {
             val root = window.root ?: continue
             val pkg = root.packageName?.toString() ?: continue
 
-            if (pkg in SectionDetector.TRACKED_APPS) {
-                val bounds = Rect()
-                window.getBoundsInScreen(bounds)
-                val isPiP = window.isInPictureInPictureMode
-                if (!isPiP && (bounds.width() < 150 || bounds.height() < 150)) continue
-                visibleTracked[pkg] = VisibleWindowData(root, bounds, isPiP)
-            } else {
-                if (pkg in settingsPackages) {
-                    settingsRoot = root
+            when {
+                pkg in SectionDetector.TRACKED_APPS -> {
+                    val bounds = Rect()
+                    window.getBoundsInScreen(bounds)
+                    val isPiP = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
+                        window.isInPictureInPictureMode
+                    if (!isPiP && (bounds.width() < 150 || bounds.height() < 150)) continue
+
+                    val limits = GuardStore.getEffectiveLimits(this, pkg)
+                    val inSection = limits.hasSection &&
+                            !isPiP &&
+                            SectionDetector.isInShortFormSection(pkg, root, bounds)
+
+                    visibleTargets[pkg] = VisibleTarget(
+                        mappedPkg = pkg,
+                        inSection = inSection,
+                        isPiP = isPiP,
+                        sourceBrowserPkg = null
+                    )
                 }
-                if (!SectionDetector.IGNORED_OVERLAY_PREFIXES.any { pkg.startsWith(it) }) {
-                    hasSafeAppVisible = true
+
+                pkg in browsers -> {
+                    visibleBrowsers.add(pkg)
+                    val match: BrowserDetector.WebMatch? = when (val res = BrowserDetector.inspectBrowserWindow(pkg, root)) {
+                        is BrowserDetector.UrlInspectResult.BlockedMatch -> {
+                            lastBrowserMatch[pkg] = res.match
+                            res.match
+                        }
+                        is BrowserDetector.UrlInspectResult.SafeUrl -> {
+                            lastBrowserMatch.remove(pkg)
+                            null
+                        }
+                        is BrowserDetector.UrlInspectResult.NoUrlBarVisible -> {
+                            lastBrowserMatch[pkg]
+                        }
+                    }
+
+                    if (match != null) {
+                        if (match.mappedPkg !in visibleTargets) {
+                            visibleTargets[match.mappedPkg] = VisibleTarget(
+                                mappedPkg = match.mappedPkg,
+                                inSection = match.isSection,
+                                isPiP = false,
+                                sourceBrowserPkg = pkg
+                            )
+                        }
+                    } else {
+                        hasSafeAppVisible = true
+                    }
+                }
+
+                else -> {
+                    if (pkg in settingsPackages) {
+                        settingsRoot = root
+                    }
+                    if (!SectionDetector.IGNORED_OVERLAY_PREFIXES.any { pkg.startsWith(it) }) {
+                        hasSafeAppVisible = true
+                    }
                 }
             }
         }
 
-        // Anti-tampering Settings Watchdog (ONLY runs when Friend PIN Lock is active)
+        for (browserPkg in lastBrowserMatch.keys.toList()) {
+            if (browserPkg !in visibleBrowsers) {
+                lastBrowserMatch.remove(browserPkg)
+            }
+        }
+
+        // Surgical Settings Watchdog (runs ONLY when Friend PIN Lock is ON)
         val pinLocked = GuardStore.isPinLocked(this)
         if (pinLocked && settingsRoot != null) {
             checkSettingsTampering(settingsRoot)
+        } else if (GuardOverlayManager.isRowShieldShowing) {
+            GuardOverlayManager.hideRowShield(this)
         }
 
         if (!GuardOverlayManager.isShowing || hasSafeAppVisible) {
             for (pkg in activeSessions.keys.toList()) {
-                if (pkg !in visibleTracked) {
+                if (pkg !in visibleTargets) {
                     exitTrackedApp(pkg)
                 }
             }
         }
 
-        var blockedNonPiP: EffectiveLimits? = null
+        var blockedNonPiP: Pair<EffectiveLimits, String?>? = null
 
-        for ((pkg, winData) in visibleTracked) {
+        for ((pkg, target) in visibleTargets) {
             val limits = GuardStore.getEffectiveLimits(this, pkg)
 
             if (!limits.isEnabled) {
@@ -180,21 +255,18 @@ class GuardAccessibilityService : AccessibilityService() {
 
             if (limits.isAppBlocked) {
                 if (pkg in activeSessions) exitTrackedApp(pkg)
-                if (winData.isPiP) {
+                if (target.isPiP) {
                     pauseMediaPlayback()
                 } else {
-                    blockedNonPiP = limits
+                    blockedNonPiP = limits to target.sourceBrowserPkg
                 }
                 continue
             }
 
-            val session = activeSessions[pkg] ?: enterTrackedApp(pkg, limits)
+            val session = activeSessions[pkg] ?: enterTrackedApp(pkg, limits, target.sourceBrowserPkg)
+            session.sourceBrowserPkg = target.sourceBrowserPkg
 
-            val currentlyInSection = limits.hasSection &&
-                    !winData.isPiP &&
-                    SectionDetector.isInShortFormSection(pkg, winData.root, winData.bounds)
-
-            if (currentlyInSection) {
+            if (target.inSection && limits.hasSection) {
                 if (limits.isSectionBlocked) {
                     if (session.inSection) exitSection(session)
                     kickSectionOnly(pkg, limits.sectionName)
@@ -209,49 +281,137 @@ class GuardAccessibilityService : AccessibilityService() {
         val now = SystemClock.elapsedRealtime()
         if (blockedNonPiP != null) {
             if (now >= suppressOverlayUntilMs) {
-                enforceFullAppBlock(blockedNonPiP)
+                enforceFullAppBlock(blockedNonPiP.first, blockedNonPiP.second)
             }
         } else if (GuardOverlayManager.isShowing && hasSafeAppVisible) {
             GuardOverlayManager.hide(this)
         }
 
         val watchingSettings = pinLocked && settingsRoot != null
-        setLowPowerMode(idle = visibleTracked.isEmpty() && !GuardOverlayManager.isShowing && !watchingSettings)
+        val stayAwake = visibleTargets.isNotEmpty() ||
+                visibleBrowsers.isNotEmpty() ||
+                GuardOverlayManager.isAnyShowing ||
+                watchingSettings
+        setLowPowerMode(idle = !stayAwake)
     }
 
     /**
-     * Blocks disabling Accessibility, Appear on top, Force Stop, or Uninstalling Guard
-     * inside Android Settings while Friend PIN Lock is active. Leaves Wi-Fi/Sound/etc. alone.
+     * Surgical Settings Protection:
+     * 1. Leaves "Installed apps" & "Apps" lists OPEN so you can grant permissions to ANY other app.
+     * 2. Bounces back ONLY inside Guard's own Accessibility detail, App Info, or Uninstall prompt.
+     * 3. On Samsung's "Appear on top" inline-toggle list, masks ONLY Guard's single row!
      */
-    private fun checkSettingsTampering(settingsRoot: AccessibilityNodeInfo) {
-        val guardNodes = settingsRoot.findAccessibilityNodeInfosByText("Guard")
-        if (guardNodes.isNullOrEmpty()) return
+    private fun checkSettingsTampering(root: AccessibilityNodeInfo) {
+        val screenH = resources.displayMetrics.heightPixels
 
-        val dangerKeywords = listOf(
-            "Focus Engine",
-            "Force stop",
-            "Uninstall",
-            "Appear on top",
-            "Accessibility",
-            "Installed apps"
-        )
-        val isTamperPage = dangerKeywords.any { word ->
-            !settingsRoot.findAccessibilityNodeInfosByText(word).isNullOrEmpty()
+        // CASE 1: Guard's own Accessibility Service detail page (matched via unique description or shortcut toggle)
+        val hasUniqueServiceDesc = !root.findAccessibilityNodeInfosByText("Detects Reels and Shorts").isNullOrEmpty()
+        val hasGuardServiceInHeader = findExactVisibleNode(root, "Guard Focus Engine")?.let { node ->
+            val r = Rect()
+            node.getBoundsInScreen(r)
+            r.top < screenH / 3
+        } == true
+
+        if (hasUniqueServiceDesc || hasGuardServiceInHeader) {
+            GuardOverlayManager.hideRowShield(this)
+            bounceOutOfSettings()
+            return
         }
-        if (!isTamperPage) return
 
+        // CASE 2: Guard's App Info page or Uninstall confirmation dialog
+        // (Exact text "AppBlocker" prevents false positives on other apps!)
+        val exactGuardNode = findExactVisibleNode(root, "AppBlocker")
+        if (exactGuardNode != null) {
+            val isAppInfoOrUninstall = listOf(
+                "Force stop",
+                "Uninstall",
+                "Do you want to uninstall",
+                "Clear data"
+            ).any { keyword ->
+                !root.findAccessibilityNodeInfosByText(keyword).isNullOrEmpty()
+            }
+
+            if (isAppInfoOrUninstall) {
+                GuardOverlayManager.hideRowShield(this)
+                bounceOutOfSettings()
+                return
+            }
+        }
+
+        // CASE 3: Inline-toggle lists like "Appear on top" / "Display over other apps"
+        // Cover ONLY Guard's row so every other app's switch remains 100% usable!
+        val isOverlayList = !root.findAccessibilityNodeInfosByText("Appear on top").isNullOrEmpty() ||
+                !root.findAccessibilityNodeInfosByText("Display over other apps").isNullOrEmpty()
+
+        if (isOverlayList && exactGuardNode != null) {
+            val rowRect = findRowContainerBounds(exactGuardNode, screenH)
+            if (rowRect != null && rowRect.bottom > 0 && rowRect.top < screenH) {
+                GuardOverlayManager.showRowShield(this, rowRect)
+                return
+            }
+        }
+
+        // Not on a Guard-protected screen or Guard's row is scrolled off-screen -> hide mask
+        GuardOverlayManager.hideRowShield(this)
+    }
+
+    /**
+     * Finds a visible node whose text matches [exactText] strictly (case-insensitive, trimmed).
+     */
+    private fun findExactVisibleNode(root: AccessibilityNodeInfo, exactText: String): AccessibilityNodeInfo? {
+        val candidates = root.findAccessibilityNodeInfosByText(exactText) ?: return null
+        for (node in candidates) {
+            if (!node.isVisibleToUser) continue
+            val text = node.text?.toString()?.trim()
+            if (text.equals(exactText, ignoreCase = true)) {
+                return node
+            }
+        }
+        return null
+    }
+
+    /**
+     * Walks up from the "Guard" label to its full horizontal list row (stopping before the whole RecyclerView).
+     */
+    private fun findRowContainerBounds(labelNode: AccessibilityNodeInfo, screenH: Int): Rect? {
+        val maxRowHeight = (screenH * 0.16f).toInt()
+        val bestRect = Rect()
+        labelNode.getBoundsInScreen(bestRect)
+
+        var current: AccessibilityNodeInfo? = labelNode.parent
+        var steps = 0
+        while (current != null && steps < 4) {
+            val r = Rect()
+            current.getBoundsInScreen(r)
+            if (r.height() in 1..maxRowHeight && r.width() >= bestRect.width()) {
+                bestRect.set(r)
+            } else if (r.height() > maxRowHeight) {
+                break
+            }
+            current = current.parent
+            steps++
+        }
+        return if (bestRect.height() > 0) bestRect else null
+    }
+
+    private fun bounceOutOfSettings() {
         val now = SystemClock.elapsedRealtime()
         if (now - lastSettingsKickMs < 1200L) return
         lastSettingsKickMs = now
 
         performGlobalAction(GLOBAL_ACTION_BACK)
-        Toast.makeText(this, "Guard: Settings locked by Friend PIN", Toast.LENGTH_SHORT).show()
+        Toast.makeText(this, "Guard: Protected by Friend PIN", Toast.LENGTH_SHORT).show()
     }
 
-    private fun enterTrackedApp(pkg: String, limits: EffectiveLimits): ActiveSession {
+    private fun enterTrackedApp(
+        pkg: String,
+        limits: EffectiveLimits,
+        sourceBrowserPkg: String?
+    ): ActiveSession {
         val session = ActiveSession(
             pkg = pkg,
-            appSessionStartMs = SystemClock.elapsedRealtime()
+            appSessionStartMs = SystemClock.elapsedRealtime(),
+            sourceBrowserPkg = sourceBrowserPkg
         )
         val deadline = Runnable { runCatching { onAppDeadlineReached(pkg) } }
         session.appDeadline = deadline
@@ -324,6 +484,7 @@ class GuardAccessibilityService : AccessibilityService() {
     }
 
     private fun onAppDeadlineReached(pkg: String) {
+        val sourceBrowser = activeSessions[pkg]?.sourceBrowserPkg
         if (pkg !in activeSessions) return
         exitTrackedApp(pkg)
 
@@ -334,16 +495,24 @@ class GuardAccessibilityService : AccessibilityService() {
         }
         if (!limits.isAppBlocked) return
 
-        enforceFullAppBlock(limits)
+        enforceFullAppBlock(limits, sourceBrowser)
     }
 
-    private fun enforceFullAppBlock(limits: EffectiveLimits) {
-        if (GuardOverlayManager.isShowing && GuardOverlayManager.currentPkg == limits.packageName) return
+    private fun enforceFullAppBlock(limits: EffectiveLimits, sourceBrowserPkg: String?) {
+        val lockKey = if (sourceBrowserPkg != null) "${limits.packageName}_web_$sourceBrowserPkg" else limits.packageName
+        if (GuardOverlayManager.isShowing && GuardOverlayManager.currentPkg == lockKey) return
 
         pauseMediaPlayback()
 
-        val title = if (limits.isCombined) "DAILY POOL LOCKED" else "${limits.displayName} LOCKED"
-        val subtitle = if (limits.isCombined) {
+        val isWeb = sourceBrowserPkg != null
+        val title = when {
+            limits.isCombined -> "DAILY POOL LOCKED"
+            isWeb -> "${limits.displayName} WEB LOCKED"
+            else -> "${limits.displayName} LOCKED"
+        }
+        val subtitle = if (isWeb) {
+            "Blocked across native app & browsers. Tap below to leave this site."
+        } else if (limits.isCombined) {
             "Combined social media timer reached. Come back tomorrow."
         } else {
             "${limits.displayName} daily timer finished. Come back tomorrow."
@@ -352,16 +521,29 @@ class GuardAccessibilityService : AccessibilityService() {
         if (Settings.canDrawOverlays(this)) {
             GuardOverlayManager.show(
                 context = this,
-                pkg = limits.packageName,
+                pkg = lockKey,
                 title = title,
                 subtitle = subtitle,
+                buttonLabel = if (isWeb) "LEAVE SITE" else "LEAVE APP",
                 onLeaveClicked = {
                     suppressOverlayUntilMs = SystemClock.elapsedRealtime() + 1500L
                     pauseMediaPlayback()
                     GuardOverlayManager.hide(this)
-                    handler.postDelayed({
-                        performGlobalAction(GLOBAL_ACTION_HOME)
-                    }, 150L)
+                    if (sourceBrowserPkg != null) {
+                        lastBrowserMatch.remove(sourceBrowserPkg)
+                        val redirected = runCatching {
+                            val safeIntent = Intent(Intent.ACTION_VIEW, Uri.parse("https://www.google.com")).apply {
+                                setPackage(sourceBrowserPkg)
+                                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                            }
+                            startActivity(safeIntent)
+                        }.isSuccess
+                        if (!redirected) {
+                            handler.postDelayed({ performGlobalAction(GLOBAL_ACTION_HOME) }, 150L)
+                        }
+                    } else {
+                        handler.postDelayed({ performGlobalAction(GLOBAL_ACTION_HOME) }, 150L)
+                    }
                 }
             )
         } else {
@@ -390,21 +572,36 @@ class GuardAccessibilityService : AccessibilityService() {
     private fun pauseMediaPlayback() {
         runCatching {
             val audioManager = getSystemService(Context.AUDIO_SERVICE) as AudioManager
-            val attrs = AudioAttributes.Builder()
-                .setUsage(AudioAttributes.USAGE_ASSISTANCE_SONIFICATION)
-                .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
-                .build()
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                val attrs = AudioAttributes.Builder()
+                    .setUsage(AudioAttributes.USAGE_ASSISTANCE_SONIFICATION)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                    .build()
 
-            val focusRequest = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT)
-                .setAudioAttributes(attrs)
-                .setAcceptsDelayedFocusGain(false)
-                .setOnAudioFocusChangeListener { }
-                .build()
+                val focusRequest = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT)
+                    .setAudioAttributes(attrs)
+                    .setAcceptsDelayedFocusGain(false)
+                    .setOnAudioFocusChangeListener { }
+                    .build()
 
-            audioManager.requestAudioFocus(focusRequest)
-            handler.postDelayed({
-                runCatching { audioManager.abandonAudioFocusRequest(focusRequest) }
-            }, 600L)
+                audioManager.requestAudioFocus(focusRequest)
+                handler.postDelayed({
+                    runCatching { audioManager.abandonAudioFocusRequest(focusRequest) }
+                }, 600L)
+            } else {
+                @Suppress("DEPRECATION")
+                val listener = AudioManager.OnAudioFocusChangeListener { }
+                @Suppress("DEPRECATION")
+                audioManager.requestAudioFocus(
+                    listener,
+                    AudioManager.STREAM_MUSIC,
+                    AudioManager.AUDIOFOCUS_GAIN_TRANSIENT
+                )
+                handler.postDelayed({
+                    @Suppress("DEPRECATION")
+                    runCatching { audioManager.abandonAudioFocus(listener) }
+                }, 600L)
+            }
         }
     }
 
@@ -428,7 +625,8 @@ class GuardAccessibilityService : AccessibilityService() {
 
     override fun onInterrupt() {
         runCatching {
-            GuardOverlayManager.hide(this)
+            GuardOverlayManager.hideAll(this)
+            lastBrowserMatch.clear()
             exitAllApps()
         }
     }
@@ -436,7 +634,8 @@ class GuardAccessibilityService : AccessibilityService() {
     override fun onDestroy() {
         super.onDestroy()
         runCatching {
-            GuardOverlayManager.hide(this)
+            GuardOverlayManager.hideAll(this)
+            lastBrowserMatch.clear()
             exitAllApps()
             GuardStore.setServiceRunning(false)
             unregisterReceiver(screenOffReceiver)

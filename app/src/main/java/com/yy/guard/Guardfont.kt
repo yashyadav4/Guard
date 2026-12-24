@@ -7,32 +7,61 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.core.content.res.ResourcesCompat
 
 /**
- * Auto-loads res/font/silkscreen_bold.ttf for both Jetpack Compose and the Lock Overlay.
- * Safely falls back to Monospace without crashing if the file hasn't been added yet.
+ * Typography split:
+ * - uiFamily / uiTypeface: Clean Sans-Serif for labels, tabs, buttons, and body text.
+ *   (Optional: drop res/font/ui_regular.ttf to override the system Sans-Serif automatically.)
+ * - numberFamily / numberTypeface: Retro Silkscreen strictly for big focal clock/timer numbers.
  */
 object GuardFont {
 
-    var displayFamily: FontFamily = FontFamily.Monospace
+    var uiFamily: FontFamily = FontFamily.SansSerif
         private set
 
-    var displayTypeface: Typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
+    var uiTypeface: Typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.NORMAL)
         private set
 
-    var isCustomLoaded: Boolean = false
+    var uiBoldTypeface: Typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+        private set
+
+    var numberFamily: FontFamily = FontFamily.Monospace
+        private set
+
+    var numberTypeface: Typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
+        private set
+
+    var isCustomNumberFontLoaded: Boolean = false
         private set
 
     fun init(context: Context) {
-        val resId = context.resources.getIdentifier(
+        // Optional custom UI font (falls back cleanly to crisp system Sans-Serif)
+        val uiResId = context.resources.getIdentifier(
+            "ui_regular",
+            "font",
+            context.packageName
+        )
+        if (uiResId != 0) {
+            runCatching {
+                uiFamily = FontFamily(Font(uiResId))
+                val loaded = ResourcesCompat.getFont(context, uiResId)
+                if (loaded != null) {
+                    uiTypeface = loaded
+                    uiBoldTypeface = Typeface.create(loaded, Typeface.BOLD)
+                }
+            }
+        }
+
+        // Retro Silkscreen font reserved strictly for important clock/timer numbers
+        val numResId = context.resources.getIdentifier(
             "silkscreen_bold",
             "font",
             context.packageName
         )
-        if (resId != 0) {
+        if (numResId != 0) {
             runCatching {
-                displayFamily = FontFamily(Font(resId))
-                displayTypeface = ResourcesCompat.getFont(context, resId)
+                numberFamily = FontFamily(Font(numResId))
+                numberTypeface = ResourcesCompat.getFont(context, numResId)
                     ?: Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
-                isCustomLoaded = true
+                isCustomNumberFontLoaded = true
             }
         }
     }

@@ -1,4 +1,4 @@
 <resources>
-    <string name="app_name">Guard</string>
+    <string name="app_name">AppBlocker</string>
     <string name="accessibility_service_desc">Detects Reels and Shorts sections to enforce your focus timers.</string>
 </resources>

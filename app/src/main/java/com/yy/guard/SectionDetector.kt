@@ -8,8 +8,9 @@ object SectionDetector {
     const val INSTAGRAM = "com.instagram.android"
     const val YOUTUBE = "com.google.android.youtube"
     const val REDDIT = "com.reddit.frontpage"
+    const val TWITTER = "com.twitter.android"
 
-    val TRACKED_APPS = setOf(INSTAGRAM, YOUTUBE, REDDIT)
+    val TRACKED_APPS = setOf(INSTAGRAM, YOUTUBE, REDDIT, TWITTER)
 
     val IGNORED_OVERLAY_PREFIXES = listOf(
         "com.android.systemui",
@@ -34,7 +35,7 @@ object SectionDetector {
                 "$YOUTUBE:id/reel_player_page_container",
                 "$YOUTUBE:id/reel_recycler"
             )
-            // Reddit tracks Total App time for now (we can spy Reddit Watch IDs later if needed)
+            // Reddit & X (Twitter) track full-app usage cleanly
             else -> return false
         }
 
