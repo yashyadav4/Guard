@@ -25,6 +25,12 @@ import androidx.core.content.ContextCompat
 
 class GuardAccessibilityService : AccessibilityService() {
 
+    companion object {
+        /** The connected service, or null while it is off. Main thread only. */
+        var instance: GuardAccessibilityService? = null
+            private set
+    }
+
     private data class ActiveSession(
         val pkg: String,
         val appSessionStartMs: Long,
@@ -57,6 +63,7 @@ class GuardAccessibilityService : AccessibilityService() {
     private val lastSectionKickMs = mutableMapOf<String, Long>()
     private val lastAppKickMs = mutableMapOf<String, Long>()
     private var lastSettingsKickMs: Long = 0L
+    private var lastPaymentPauseTryMs: Long = 0L
     private var suppressOverlayUntilMs: Long = 0L
     private var isLowPowerMode: Boolean? = null
 
@@ -74,10 +81,12 @@ class GuardAccessibilityService : AccessibilityService() {
 
     override fun onServiceConnected() {
         super.onServiceConnected()
+        instance = this
         runCatching {
             GuardFont.init(this)
             GuardStore.init(this)
             GuardStore.setServiceRunning(true)
+            PaymentPause.clear(this)
             BrowserDetector.getInstalledBrowsers(this, forceRefresh = true)
 
             ContextCompat.registerReceiver(
@@ -105,6 +114,18 @@ class GuardAccessibilityService : AccessibilityService() {
 
         // Ignore events fired by our own full-screen overlay or row shield
         if (GuardOverlayManager.isAnyShowing && eventPkg == packageName) return
+
+        if (type == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED &&
+            eventPkg in PaymentPause.PAYMENT_APPS
+        ) {
+            val now = SystemClock.elapsedRealtime()
+            if (lastPaymentPauseTryMs == 0L || now - lastPaymentPauseTryMs > 10_000L) {
+                lastPaymentPauseTryMs = now
+                PaymentPause.startAutomatically(this)?.let {
+                    Toast.makeText(this, it, Toast.LENGTH_LONG).show()
+                }
+            }
+        }
 
         if (type == AccessibilityEvent.TYPE_WINDOWS_CHANGED ||
             type == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED
@@ -633,6 +654,7 @@ class GuardAccessibilityService : AccessibilityService() {
 
     override fun onDestroy() {
         super.onDestroy()
+        instance = null
         runCatching {
             GuardOverlayManager.hideAll(this)
             lastBrowserMatch.clear()

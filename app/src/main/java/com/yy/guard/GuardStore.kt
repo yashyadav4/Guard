@@ -61,7 +61,9 @@ data class GuardUiState(
     val serviceRunning: Boolean = false,
     val overlayGranted: Boolean = false,
     val batteryUnrestricted: Boolean = false,
-    val isPinLocked: Boolean = false
+    val isPinLocked: Boolean = false,
+    val isPaymentPaused: Boolean = false,
+    val canAutoResume: Boolean = false
 )
 
 object GuardStore {
@@ -130,7 +132,9 @@ object GuardStore {
         val unrestricted = pm.isIgnoringBatteryOptimizations(context.packageName)
         _uiState.value = _uiState.value.copy(
             overlayGranted = overlay,
-            batteryUnrestricted = unrestricted
+            batteryUnrestricted = unrestricted,
+            isPaymentPaused = PaymentPause.pausedUntil(context) != 0L,
+            canAutoResume = PaymentPause.canAutoResume(context)
         )
     }
 

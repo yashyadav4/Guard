@@ -54,6 +54,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
+        PaymentPause.resumeIfDue(this)
         GuardStore.refreshSystemHealth(this)
     }
 }
@@ -132,6 +133,7 @@ fun GuardAppRoot() {
                     )
                     Text(
                         text = when {
+                            state.isPaymentPaused -> "Paused"
                             !healthy -> "Setup"
                             state.isPinLocked -> "Pinned"
                             else -> "Armed"
@@ -234,7 +236,11 @@ fun StatusTab(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
-                        text = if (!state.serviceRunning) "Engine is off — tap to enable" else "Lock shield off — tap to enable",
+                        text = when {
+                            state.isPaymentPaused -> "Paused for payment — tap to resume"
+                            !state.serviceRunning -> "Engine is off — tap to enable"
+                            else -> "Lock shield off — tap to enable"
+                        },
                         color = CoralActive,
                         fontSize = 13.sp,
                         fontWeight = FontWeight.SemiBold,
@@ -1079,6 +1085,8 @@ fun ShieldTab(state: GuardUiState) {
             }
         }
 
+        PaymentPauseCard(state = state)
+
         Surface(
             color = SurfaceCard,
             shape = RoundedCornerShape(24.dp),
@@ -1226,6 +1234,75 @@ fun ShieldTab(state: GuardUiState) {
                 Toast.makeText(context, "Today's usage cleared", Toast.LENGTH_SHORT).show()
             }
         )
+    }
+}
+
+@Composable
+fun PaymentPauseCard(state: GuardUiState) {
+    val context = LocalContext.current
+    val view = LocalView.current
+    val pauseMinutes = PaymentPause.DURATION_MS / 60_000L
+
+    Surface(
+        color = SurfaceCard,
+        shape = RoundedCornerShape(24.dp),
+        border = BorderStroke(1.dp, if (state.isPaymentPaused) PeachAccent else SubtleBorder),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(
+            modifier = Modifier.padding(20.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Text(
+                text = "Pause for payment",
+                color = WarmCream,
+                fontSize = 16.sp,
+                fontWeight = FontWeight.Bold,
+                fontFamily = GuardFont.uiFamily
+            )
+            Text(
+                text = when {
+                    state.isPaymentPaused ->
+                        "Guard is off so payment apps can run. It turns back on by itself."
+                    state.canAutoResume ->
+                        "Guard pauses for $pauseMinutes minutes when you open Google Pay, PhonePe, Paytm or BHIM. For other payment apps, pause it here first."
+                    state.isPinLocked ->
+                        "Not available while the Friend PIN is on until auto-resume is set up over adb. See the README."
+                    else ->
+                        "Turns Guard off so payment apps can run. You'll need to turn it back on in Accessibility settings afterwards."
+                },
+                color = MutedSand,
+                fontSize = 13.sp,
+                lineHeight = 19.sp,
+                fontFamily = GuardFont.uiFamily
+            )
+            Button(
+                onClick = {
+                    GuardHaptics.tap(view)
+                    if (state.isPaymentPaused) {
+                        PaymentPause.resume(context)
+                    } else {
+                        Toast.makeText(context, PaymentPause.start(context), Toast.LENGTH_LONG).show()
+                    }
+                },
+                enabled = state.isPaymentPaused || state.serviceRunning,
+                shape = RoundedCornerShape(16.dp),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = PeachAccent,
+                    contentColor = WarmBlack
+                ),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(50.dp)
+            ) {
+                Text(
+                    text = if (state.isPaymentPaused) "Resume now" else "Pause Guard",
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.Bold,
+                    fontFamily = GuardFont.uiFamily
+                )
+            }
+        }
     }
 }
 
