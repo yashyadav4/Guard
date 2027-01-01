@@ -63,7 +63,7 @@ class GuardAccessibilityService : AccessibilityService() {
     private val lastSectionKickMs = mutableMapOf<String, Long>()
     private val lastAppKickMs = mutableMapOf<String, Long>()
     private var lastSettingsKickMs: Long = 0L
-    private var lastPaymentPauseTryMs: Long = 0L
+    private var lastPaymentHintMs: Long = 0L
     private var suppressOverlayUntilMs: Long = 0L
     private var isLowPowerMode: Boolean? = null
 
@@ -85,6 +85,13 @@ class GuardAccessibilityService : AccessibilityService() {
         runCatching {
             GuardFont.init(this)
             GuardStore.init(this)
+
+            // Guard against a brief re-bind race right after PaymentPause.start() disables us.
+            if (PaymentPause.isJustPaused(this)) {
+                PaymentPause.enforceDisabled(this, this)
+                return
+            }
+
             GuardStore.setServiceRunning(true)
             PaymentPause.clear(this)
             BrowserDetector.getInstalledBrowsers(this, forceRefresh = true)
@@ -116,15 +123,10 @@ class GuardAccessibilityService : AccessibilityService() {
         if (GuardOverlayManager.isAnyShowing && eventPkg == packageName) return
 
         if (type == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED &&
-            eventPkg in PaymentPause.PAYMENT_APPS
+            eventPkg != null &&
+            eventPkg in PaymentPause.getPaymentApps(this)
         ) {
-            val now = SystemClock.elapsedRealtime()
-            if (lastPaymentPauseTryMs == 0L || now - lastPaymentPauseTryMs > 10_000L) {
-                lastPaymentPauseTryMs = now
-                PaymentPause.startAutomatically(this)?.let {
-                    Toast.makeText(this, it, Toast.LENGTH_LONG).show()
-                }
-            }
+            if (maybePauseForPaymentApp()) return
         }
 
         if (type == AccessibilityEvent.TYPE_WINDOWS_CHANGED ||
@@ -169,16 +171,22 @@ class GuardAccessibilityService : AccessibilityService() {
     private fun syncVisibleWindows() {
         val allWindows = windows ?: return
         val browsers = BrowserDetector.getInstalledBrowsers(this)
+        val paymentApps = PaymentPause.getPaymentApps(this)
 
         val visibleTargets = mutableMapOf<String, VisibleTarget>()
         val visibleBrowsers = mutableSetOf<String>()
         var hasSafeAppVisible = false
+        var paymentAppVisible = false
         var settingsRoot: AccessibilityNodeInfo? = null
 
         for (window in allWindows) {
             if (window.type != AccessibilityWindowInfo.TYPE_APPLICATION) continue
             val root = window.root ?: continue
             val pkg = root.packageName?.toString() ?: continue
+
+            if (pkg in paymentApps) {
+                paymentAppVisible = true
+            }
 
             when {
                 pkg in SectionDetector.TRACKED_APPS -> {
@@ -240,6 +248,10 @@ class GuardAccessibilityService : AccessibilityService() {
                     }
                 }
             }
+        }
+
+        if (paymentAppVisible && maybePauseForPaymentApp()) {
+            return
         }
 
         for (browserPkg in lastBrowserMatch.keys.toList()) {
@@ -642,6 +654,27 @@ class GuardAccessibilityService : AccessibilityService() {
             serviceInfo = info
             isLowPowerMode = idle
         }
+    }
+
+    /** Called by [PaymentPause] right before disabling the service to flush usage and clear overlays. */
+    fun prepareForPaymentPause() {
+        runCatching {
+            GuardOverlayManager.hideAll(this)
+            lastBrowserMatch.clear()
+            exitAllApps()
+        }
+    }
+
+    private fun maybePauseForPaymentApp(): Boolean {
+        if (PaymentPause.pausedUntil(this) != 0L) return true
+        val message = PaymentPause.startAutomatically(this) ?: return false
+        val paused = PaymentPause.pausedUntil(this) != 0L
+        val now = SystemClock.elapsedRealtime()
+        if (paused || lastPaymentHintMs == 0L || now - lastPaymentHintMs > 30_000L) {
+            lastPaymentHintMs = now
+            Toast.makeText(this, message, Toast.LENGTH_LONG).show()
+        }
+        return paused
     }
 
     override fun onInterrupt() {

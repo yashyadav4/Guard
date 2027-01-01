@@ -1,6 +1,9 @@
 package com.yy.guard
 
 import android.annotation.SuppressLint
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
@@ -14,6 +17,8 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -31,7 +36,11 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
 import com.yy.guard.ui.theme.*
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 import java.time.LocalDate
 import java.time.format.DateTimeFormatter
 import java.util.Locale
@@ -457,37 +466,44 @@ fun HistoryTab(state: GuardUiState) {
             }
         }
 
-        // Pinned Rotary Haptic Dial + Flanking Quick Day Steppers
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            StepCircleButton("‹", enabled = daysAgo < GuardStore.MAX_HISTORY_DAYS) {
-                if (daysAgo < GuardStore.MAX_HISTORY_DAYS) {
-                    GuardHaptics.dialTick(view)
-                    daysAgo += 1
-                } else {
-                    GuardHaptics.reject(view)
+        // Pinned Rotary Haptic Dial + Flanking Quick Day Steppers (responsive so circles never squish)
+        BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+            val sideBtnSize = 42.dp
+            val gap = 14.dp
+            val dialSize = (maxWidth - sideBtnSize * 2 - gap * 2).coerceIn(160.dp, 240.dp)
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(gap, Alignment.CenterHorizontally),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                StepCircleButton("‹", enabled = daysAgo < GuardStore.MAX_HISTORY_DAYS) {
+                    if (daysAgo < GuardStore.MAX_HISTORY_DAYS) {
+                        GuardHaptics.dialTick(view)
+                        daysAgo += 1
+                    } else {
+                        GuardHaptics.reject(view)
+                    }
                 }
-            }
 
-            HistoryTimeDial(
-                daysAgo = daysAgo,
-                maxDaysAgo = GuardStore.MAX_HISTORY_DAYS,
-                selectedDate = selectedDate,
-                totalMs = totalMs,
-                shortFormMs = shortFormMs,
-                history = state.history,
-                onDaysAgoChange = { daysAgo = it }
-            )
+                HistoryTimeDial(
+                    daysAgo = daysAgo,
+                    maxDaysAgo = GuardStore.MAX_HISTORY_DAYS,
+                    selectedDate = selectedDate,
+                    totalMs = totalMs,
+                    shortFormMs = shortFormMs,
+                    history = state.history,
+                    onDaysAgoChange = { daysAgo = it },
+                    modifier = Modifier.size(dialSize)
+                )
 
-            StepCircleButton("›", enabled = daysAgo > 0) {
-                if (daysAgo > 0) {
-                    GuardHaptics.dialTick(view)
-                    daysAgo -= 1
-                } else {
-                    GuardHaptics.reject(view)
+                StepCircleButton("›", enabled = daysAgo > 0) {
+                    if (daysAgo > 0) {
+                        GuardHaptics.dialTick(view)
+                        daysAgo -= 1
+                    } else {
+                        GuardHaptics.reject(view)
+                    }
                 }
             }
         }
@@ -1242,6 +1258,31 @@ fun PaymentPauseCard(state: GuardUiState) {
     val context = LocalContext.current
     val view = LocalView.current
     val pauseMinutes = PaymentPause.DURATION_MS / 60_000L
+    val adbCommand = remember(context.packageName) { PaymentPause.adbGrantCommand(context) }
+
+    var showAppsDialog by remember { mutableStateOf(false) }
+    var remainingMs by remember(state.isPaymentPaused, state.paymentPauseUntilMs) {
+        mutableLongStateOf(
+            if (state.isPaymentPaused) {
+                (state.paymentPauseUntilMs - System.currentTimeMillis()).coerceAtLeast(0L)
+            } else {
+                0L
+            }
+        )
+    }
+
+    LaunchedEffect(state.isPaymentPaused, state.paymentPauseUntilMs) {
+        if (!state.isPaymentPaused) return@LaunchedEffect
+        while (true) {
+            val left = (state.paymentPauseUntilMs - System.currentTimeMillis()).coerceAtLeast(0L)
+            remainingMs = left
+            if (left == 0L) {
+                PaymentPause.resumeIfDue(context)
+                break
+            }
+            delay(1000L)
+        }
+    }
 
     Surface(
         color = SurfaceCard,
@@ -1253,54 +1294,445 @@ fun PaymentPauseCard(state: GuardUiState) {
             modifier = Modifier.padding(20.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            Text(
-                text = "Pause for payment",
-                color = WarmCream,
-                fontSize = 16.sp,
-                fontWeight = FontWeight.Bold,
-                fontFamily = GuardFont.uiFamily
-            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "Pause for payment",
+                    color = WarmCream,
+                    fontSize = 16.sp,
+                    fontWeight = FontWeight.Bold,
+                    fontFamily = GuardFont.uiFamily
+                )
+                Surface(
+                    color = if (state.isPaymentPaused || state.canAutoResume) SurfaceElevated else CoralActive.copy(alpha = 0.2f),
+                    shape = CircleShape
+                ) {
+                    Text(
+                        text = when {
+                            state.isPaymentPaused -> formatPauseCountdown(remainingMs)
+                            state.canAutoResume -> "Auto-resume on"
+                            else -> "Setup needed"
+                        },
+                        color = when {
+                            state.isPaymentPaused || state.canAutoResume -> PeachAccent
+                            else -> CoralActive
+                        },
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        fontFamily = if (state.isPaymentPaused) GuardFont.numberFamily else GuardFont.uiFamily,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                    )
+                }
+            }
+
             Text(
                 text = when {
+                    state.isPaymentPaused && state.usageAccessGranted ->
+                        "AppBlocker is off while you pay. It resumes ~10s after you leave the payment app (or when the timer ends). Close & reopen the payment app if it still warns."
                     state.isPaymentPaused ->
-                        "Guard is off so payment apps can run. It turns back on by itself."
+                        "AppBlocker's accessibility service is off so payment apps can run. If a payment app still warns, close it from Recents and reopen it."
+                    state.canAutoResume && state.usageAccessGranted ->
+                        "Auto-pauses when any of ${state.paymentAppCount} selected payment apps opens, and resumes ~10s after you leave (max $pauseMinutes min). Close & reopen the payment app if it still warns."
                     state.canAutoResume ->
-                        "Guard pauses for $pauseMinutes minutes when you open Google Pay, PhonePe, Paytm or BHIM. For other payment apps, pause it here first."
+                        "Auto-pauses for $pauseMinutes min when any of ${state.paymentAppCount} selected payment apps opens. Close & reopen the payment app if it still warns."
                     state.isPinLocked ->
-                        "Not available while the Friend PIN is on until auto-resume is set up over adb. See the README."
+                        "Auto-pause & Friend PIN pausing need the one-time adb permission below so AppBlocker can turn itself back on automatically."
                     else ->
-                        "Turns Guard off so payment apps can run. You'll need to turn it back on in Accessibility settings afterwards."
+                        "Auto-pause on opening payment apps needs the one-time adb command below. You can still pause manually and turn it back on in Accessibility settings."
                 },
                 color = MutedSand,
                 fontSize = 13.sp,
                 lineHeight = 19.sp,
                 fontFamily = GuardFont.uiFamily
             )
-            Button(
-                onClick = {
-                    GuardHaptics.tap(view)
-                    if (state.isPaymentPaused) {
-                        PaymentPause.resume(context)
-                    } else {
-                        Toast.makeText(context, PaymentPause.start(context), Toast.LENGTH_LONG).show()
+
+            if (state.canAutoResume && !state.usageAccessGranted) {
+                Surface(
+                    color = WarmBlack,
+                    shape = RoundedCornerShape(14.dp),
+                    border = BorderStroke(1.dp, SubtleBorder),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable {
+                            GuardHaptics.tap(view)
+                            runCatching {
+                                context.startActivity(
+                                    Intent(
+                                        Settings.ACTION_USAGE_ACCESS_SETTINGS,
+                                        Uri.parse("package:${context.packageName}")
+                                    )
+                                )
+                            }.onFailure {
+                                context.startActivity(Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS))
+                            }
+                        }
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Resume on leaving payment app",
+                                color = WarmCream,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                fontFamily = GuardFont.uiFamily
+                            )
+                            Text(
+                                text = "Optional • grant Usage access",
+                                color = MutedSand,
+                                fontSize = 11.sp,
+                                fontFamily = GuardFont.uiFamily
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = "Enable →",
+                            color = PeachAccent,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold,
+                            fontFamily = GuardFont.uiFamily
+                        )
                     }
-                },
-                enabled = state.isPaymentPaused || state.serviceRunning,
-                shape = RoundedCornerShape(16.dp),
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = PeachAccent,
-                    contentColor = WarmBlack
-                ),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(50.dp)
+                }
+            }
+
+            if (!state.canAutoResume) {
+                Surface(
+                    color = WarmBlack,
+                    shape = RoundedCornerShape(14.dp),
+                    border = BorderStroke(1.dp, SubtleBorder),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text(
+                            text = adbCommand,
+                            color = WarmCream,
+                            fontSize = 11.sp,
+                            lineHeight = 16.sp,
+                            fontFamily = GuardFont.numberFamily
+                        )
+                        TextButton(
+                            onClick = {
+                                GuardHaptics.tap(view)
+                                val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                                clipboard.setPrimaryClip(ClipData.newPlainText("AppBlocker adb command", adbCommand))
+                                Toast.makeText(context, "Copied adb command", Toast.LENGTH_SHORT).show()
+                            },
+                            contentPadding = PaddingValues(horizontal = 0.dp, vertical = 2.dp),
+                            modifier = Modifier.height(28.dp)
+                        ) {
+                            Text(
+                                text = "Copy command",
+                                color = PeachAccent,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                fontFamily = GuardFont.uiFamily
+                            )
+                        }
+                    }
+                }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Button(
+                    onClick = {
+                        GuardHaptics.tap(view)
+                        if (state.isPaymentPaused) {
+                            val ok = PaymentPause.resume(context)
+                            val msg = if (ok) {
+                                "AppBlocker is back on"
+                            } else {
+                                "Could not resume — open Accessibility settings"
+                            }
+                            Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
+                        } else {
+                            Toast.makeText(context, PaymentPause.start(context), Toast.LENGTH_LONG).show()
+                        }
+                    },
+                    enabled = state.isPaymentPaused || state.serviceRunning || state.serviceEnabledInSettings,
+                    shape = RoundedCornerShape(16.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = PeachAccent,
+                        contentColor = WarmBlack
+                    ),
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(50.dp)
+                ) {
+                    Text(
+                        text = if (state.isPaymentPaused) "Resume now" else "Pause now",
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.Bold,
+                        fontFamily = GuardFont.uiFamily,
+                        maxLines = 1
+                    )
+                }
+
+                OutlinedButton(
+                    onClick = {
+                        GuardHaptics.tap(view)
+                        showAppsDialog = true
+                    },
+                    shape = RoundedCornerShape(16.dp),
+                    border = BorderStroke(1.dp, SubtleBorder),
+                    contentPadding = PaddingValues(horizontal = 14.dp),
+                    modifier = Modifier.height(50.dp)
+                ) {
+                    Text(
+                        text = "Apps (${state.paymentAppCount})",
+                        color = WarmCream,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        fontFamily = GuardFont.uiFamily,
+                        maxLines = 1
+                    )
+                }
+            }
+        }
+    }
+
+    if (showAppsDialog) {
+        PaymentAppsDialog(
+            isPinLocked = state.isPinLocked,
+            onDismiss = { showAppsDialog = false }
+        )
+    }
+}
+
+private fun formatPauseCountdown(ms: Long): String {
+    val totalSec = ((ms + 999L) / 1000L).coerceAtLeast(0L)
+    val min = totalSec / 60L
+    val sec = totalSec % 60L
+    return "%d:%02d".format(Locale.US, min, sec)
+}
+
+@Composable
+private fun PaymentAppsDialog(
+    isPinLocked: Boolean,
+    onDismiss: () -> Unit
+) {
+    val context = LocalContext.current
+    val view = LocalView.current
+    var query by remember { mutableStateOf("") }
+    var apps by remember { mutableStateOf<List<PaymentPause.PaymentAppCandidate>?>(null) }
+    var reloadKey by remember { mutableIntStateOf(0) }
+
+    LaunchedEffect(reloadKey) {
+        apps = withContext(Dispatchers.IO) {
+            PaymentPause.getSelectableApps(context)
+        }
+    }
+
+    val filtered = remember(apps, query) {
+        val list = apps.orEmpty()
+        val q = query.trim().lowercase(Locale.ENGLISH)
+        if (q.isEmpty()) list else list.filter {
+            it.label.lowercase(Locale.ENGLISH).contains(q) ||
+                    it.packageName.lowercase(Locale.ENGLISH).contains(q)
+        }
+    }
+
+    Dialog(onDismissRequest = onDismiss) {
+        Surface(
+            color = SurfaceCard,
+            shape = RoundedCornerShape(24.dp),
+            border = BorderStroke(1.dp, SubtleBorder),
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(max = 560.dp)
+        ) {
+            Column(
+                modifier = Modifier.padding(20.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 Text(
-                    text = if (state.isPaymentPaused) "Resume now" else "Pause Guard",
-                    fontSize = 14.sp,
+                    text = "Payment apps",
+                    color = WarmCream,
+                    fontSize = 18.sp,
                     fontWeight = FontWeight.Bold,
                     fontFamily = GuardFont.uiFamily
                 )
+                Text(
+                    text = if (isPinLocked) {
+                        "Locked by Friend PIN. Unlock to add or remove apps."
+                    } else {
+                        "Opening any checked app triggers auto-pause. UPI apps are listed near the top."
+                    },
+                    color = MutedSand,
+                    fontSize = 12.sp,
+                    lineHeight = 17.sp,
+                    fontFamily = GuardFont.uiFamily
+                )
+
+                OutlinedTextField(
+                    value = query,
+                    onValueChange = { query = it },
+                    placeholder = {
+                        Text("Search bank or UPI app", color = MutedSand, fontSize = 13.sp)
+                    },
+                    singleLine = true,
+                    shape = RoundedCornerShape(14.dp),
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedBorderColor = PeachAccent,
+                        unfocusedBorderColor = SubtleBorder,
+                        focusedTextColor = WarmCream,
+                        unfocusedTextColor = WarmCream,
+                        cursorColor = PeachAccent
+                    ),
+                    modifier = Modifier.fillMaxWidth()
+                )
+
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f, fill = false)
+                        .heightIn(min = 160.dp, max = 320.dp)
+                ) {
+                    if (apps == null) {
+                        Box(
+                            modifier = Modifier.fillMaxSize(),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            CircularProgressIndicator(
+                                color = PeachAccent,
+                                strokeWidth = 2.dp,
+                                modifier = Modifier.size(28.dp)
+                            )
+                        }
+                    } else if (filtered.isEmpty()) {
+                        Box(
+                            modifier = Modifier.fillMaxSize(),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = "No matching apps found",
+                                color = MutedSand,
+                                fontSize = 13.sp,
+                                fontFamily = GuardFont.uiFamily
+                            )
+                        }
+                    } else {
+                        LazyColumn(
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            items(filtered, key = { it.packageName }) { item ->
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .clickable(enabled = !isPinLocked) {
+                                            GuardHaptics.tap(view)
+                                            if (PaymentPause.setPaymentAppEnabled(context, item.packageName, !item.isSelected)) {
+                                                reloadKey++
+                                            }
+                                        }
+                                        .padding(horizontal = 8.dp, vertical = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    Checkbox(
+                                        checked = item.isSelected,
+                                        enabled = !isPinLocked,
+                                        onCheckedChange = { checked ->
+                                            GuardHaptics.tap(view)
+                                            if (PaymentPause.setPaymentAppEnabled(context, item.packageName, checked)) {
+                                                reloadKey++
+                                            }
+                                        },
+                                        colors = CheckboxDefaults.colors(
+                                            checkedColor = PeachAccent,
+                                            checkmarkColor = WarmBlack,
+                                            uncheckedColor = MutedSand
+                                        )
+                                    )
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                        ) {
+                                            Text(
+                                                text = item.label,
+                                                color = WarmCream,
+                                                fontSize = 14.sp,
+                                                fontWeight = FontWeight.Medium,
+                                                fontFamily = GuardFont.uiFamily,
+                                                maxLines = 1
+                                            )
+                                            if (item.isUpiHandler) {
+                                                Surface(
+                                                    color = SurfaceElevated,
+                                                    shape = CircleShape
+                                                ) {
+                                                    Text(
+                                                        text = "UPI",
+                                                        color = PeachAccent,
+                                                        fontSize = 10.sp,
+                                                        fontWeight = FontWeight.SemiBold,
+                                                        fontFamily = GuardFont.uiFamily,
+                                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                                    )
+                                                }
+                                            }
+                                        }
+                                        Text(
+                                            text = item.packageName,
+                                            color = MutedSand,
+                                            fontSize = 11.sp,
+                                            fontFamily = GuardFont.uiFamily,
+                                            maxLines = 1
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    TextButton(
+                        enabled = !isPinLocked,
+                        onClick = {
+                            GuardHaptics.tap(view)
+                            if (PaymentPause.resetPaymentApps(context)) {
+                                Toast.makeText(context, "Reset to default payment apps", Toast.LENGTH_SHORT).show()
+                                reloadKey++
+                            }
+                        }
+                    ) {
+                        Text(
+                            text = "Reset defaults",
+                            color = if (isPinLocked) MutedSand else CoralActive,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            fontFamily = GuardFont.uiFamily
+                        )
+                    }
+                    TextButton(onClick = onDismiss) {
+                        Text(
+                            text = "Done",
+                            color = PeachAccent,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Bold,
+                            fontFamily = GuardFont.uiFamily
+                        )
+                    }
+                }
             }
         }
     }

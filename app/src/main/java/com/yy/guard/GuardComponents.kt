@@ -382,22 +382,55 @@ fun SegmentToggle(
 
 @Composable
 fun StepCircleButton(symbol: String, enabled: Boolean, onClick: () -> Unit) {
+    val contentColor = if (enabled) WarmCream else MutedSand.copy(alpha = 0.45f)
     Surface(
         color = SurfaceElevated,
         shape = CircleShape,
-        border = BorderStroke(1.dp, if (enabled) SubtleBorder else SubtleBorder.copy(alpha = 0.4f)),
+        border = BorderStroke(1.dp, if (enabled) SubtleBorder else SubtleBorder.copy(alpha = 0.35f)),
         modifier = Modifier
             .size(42.dp)
+            .aspectRatio(1f)
+            .clip(CircleShape)
             .clickable { onClick() }
     ) {
-        Box(contentAlignment = Alignment.Center) {
-            Text(
-                text = symbol,
-                color = if (enabled) WarmCream else MutedSand,
-                fontSize = 22.sp,
-                fontWeight = FontWeight.Medium,
-                fontFamily = GuardFont.uiFamily
-            )
+        Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
+            if (symbol == "‹" || symbol == "›") {
+                val pointsRight = symbol == "›"
+                Canvas(modifier = Modifier.size(16.dp)) {
+                    val midY = size.height / 2f
+                    val halfY = size.height * 0.30f
+                    val leftX = size.width * 0.36f
+                    val rightX = size.width * 0.64f
+                    val path = Path().apply {
+                        if (pointsRight) {
+                            moveTo(leftX, midY - halfY)
+                            lineTo(rightX, midY)
+                            lineTo(leftX, midY + halfY)
+                        } else {
+                            moveTo(rightX, midY - halfY)
+                            lineTo(leftX, midY)
+                            lineTo(rightX, midY + halfY)
+                        }
+                    }
+                    drawPath(
+                        path = path,
+                        color = contentColor,
+                        style = Stroke(
+                            width = 2.dp.toPx(),
+                            cap = StrokeCap.Round,
+                            join = StrokeJoin.Round
+                        )
+                    )
+                }
+            } else {
+                Text(
+                    text = symbol,
+                    color = contentColor,
+                    fontSize = 22.sp,
+                    fontWeight = FontWeight.Medium,
+                    fontFamily = GuardFont.uiFamily
+                )
+            }
         }
     }
 }
@@ -806,9 +839,9 @@ fun HistoryTimeDial(
     }
     val daySubtitle = selectedDate.format(DateTimeFormatter.ofPattern("EEEE", Locale.ENGLISH))
 
-    Box(
+    BoxWithConstraints(
         modifier = modifier
-            .size(258.dp)
+            .aspectRatio(1f)
             .pointerInput(maxDaysAgo) {
                 awaitEachGesture {
                     val down = awaitFirstDown(requireUnconsumed = false)
@@ -883,10 +916,13 @@ fun HistoryTimeDial(
             },
         contentAlignment = Alignment.Center
     ) {
+        val dialDp = maxWidth
+        val scale = (dialDp.value / 258f).coerceIn(0.65f, 1.15f)
+
         Canvas(modifier = Modifier.fillMaxSize()) {
             val center = Offset(size.width / 2f, size.height / 2f)
-            val outerR = size.minDimension / 2f - 4.dp.toPx()
-            val ringStroke = 32.dp.toPx()
+            val outerR = size.minDimension / 2f - (4f * scale).dp.toPx()
+            val ringStroke = (outerR * 0.255f).coerceAtLeast(20.dp.toPx())
             val innerR = outerR - ringStroke
 
             // 1. Matte outer dial bezel
@@ -900,12 +936,12 @@ fun HistoryTimeDial(
 
             // 2. Rotating hardware tick marks (36 notches = 10° apart)
             val tickCount = 36
-            val tickOuterR = outerR - 7.dp.toPx()
+            val tickOuterR = outerR - (6f * scale).dp.toPx()
             for (i in 0 until tickCount) {
                 val angleDeg = i * (360f / tickCount) + renderAngleDeg - 90f
                 val rad = angleDeg * (PI / 180.0)
                 val isMajor = i % 3 == 0
-                val tickLen = if (isMajor) 12.dp.toPx() else 7.dp.toPx()
+                val tickLen = if (isMajor) (11f * scale).dp.toPx() else (6.5f * scale).dp.toPx()
                 val startR = tickOuterR - tickLen
 
                 val start = Offset(
@@ -921,14 +957,14 @@ fun HistoryTimeDial(
                     color = if (isMajor) MutedSand.copy(alpha = 0.65f) else SubtleBorder,
                     start = start,
                     end = end,
-                    strokeWidth = if (isMajor) 2.2.dp.toPx() else 1.4.dp.toPx(),
+                    strokeWidth = if (isMajor) (2.1f * scale).dp.toPx() else (1.3f * scale).dp.toPx(),
                     cap = StrokeCap.Round
                 )
             }
 
             // 3. Activity dots along the ring for nearby days that have recorded usage (-6..+6 days)
             val today = LocalDate.now()
-            val dotR = innerR + 6.dp.toPx()
+            val dotR = innerR + (5.5f * scale).dp.toPx()
             for (offset in -6..6) {
                 val candidateDaysAgo = daysAgo + offset
                 if (candidateDaysAgo !in 0..maxDaysAgo) continue
@@ -944,7 +980,7 @@ fun HistoryTimeDial(
                 )
                 drawCircle(
                     color = if (offset == 0) CoralActive else PeachAccent.copy(alpha = 0.65f),
-                    radius = if (offset == 0) 3.5.dp.toPx() else 2.2.dp.toPx(),
+                    radius = if (offset == 0) (3.4f * scale).dp.toPx() else (2.1f * scale).dp.toPx(),
                     center = pos
                 )
             }
@@ -958,21 +994,23 @@ fun HistoryTimeDial(
             )
             drawCircle(
                 color = PeachAccent.copy(alpha = 0.25f),
-                radius = 9.dp.toPx(),
+                radius = (8.5f * scale).dp.toPx(),
                 center = knobPos
             )
             drawCircle(
                 color = PeachAccent,
-                radius = 4.dp.toPx(),
+                radius = (3.8f * scale).dp.toPx(),
                 center = knobPos
             )
 
             // 5. Fixed 12-o'clock reference pointer marker
+            val markerW = (4f * scale).dp.toPx()
+            val markerH = (13f * scale).dp.toPx()
             drawRoundRect(
                 color = CoralActive,
-                topLeft = Offset(center.x - 2.dp.toPx(), 1.dp.toPx()),
-                size = Size(4.dp.toPx(), 14.dp.toPx()),
-                cornerRadius = CornerRadius(2.dp.toPx(), 2.dp.toPx())
+                topLeft = Offset(center.x - markerW / 2f, (1f * scale).dp.toPx()),
+                size = Size(markerW, markerH),
+                cornerRadius = CornerRadius(markerW / 2f, markerW / 2f)
             )
 
             // 6. Recessed inner display face
@@ -985,16 +1023,16 @@ fun HistoryTimeDial(
             )
         }
 
-        // Center readout inside the dial
+        // Center readout inside the dial (scaled smoothly to stay well inside the inner ring)
         Column(
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(2.dp),
-            modifier = Modifier.padding(horizontal = 36.dp)
+            modifier = Modifier.padding(horizontal = (dialDp * 0.16f))
         ) {
             Text(
                 text = dateTitle,
                 color = WarmCream,
-                fontSize = 14.sp,
+                fontSize = (14.5f * scale).coerceIn(11f, 15f).sp,
                 fontWeight = FontWeight.Bold,
                 fontFamily = GuardFont.uiFamily,
                 maxLines = 1,
@@ -1003,23 +1041,23 @@ fun HistoryTimeDial(
             Text(
                 text = daySubtitle,
                 color = MutedSand,
-                fontSize = 11.sp,
+                fontSize = (11.5f * scale).coerceIn(9.5f, 12f).sp,
                 fontFamily = GuardFont.uiFamily,
                 maxLines = 1,
                 softWrap = false
             )
-            Spacer(modifier = Modifier.height(4.dp))
+            Spacer(modifier = Modifier.height((3f * scale).dp))
             Text(
                 text = formatMsAsClock(totalMs),
                 color = if (totalMs > 0L) PeachAccent else MutedSand.copy(alpha = 0.6f),
-                fontSize = 36.sp,
+                fontSize = (32f * scale).coerceIn(22f, 34f).sp,
                 fontWeight = FontWeight.Bold,
                 fontFamily = GuardFont.numberFamily,
-                letterSpacing = 1.sp,
+                letterSpacing = 0.5.sp,
                 maxLines = 1,
                 softWrap = false
             )
-            Spacer(modifier = Modifier.height(2.dp))
+            Spacer(modifier = Modifier.height((2f * scale).dp))
             Text(
                 text = if (totalMs > 0L) {
                     if (shortFormMs > 0L) "Short-form ${formatReadableUsed(shortFormMs)}"
@@ -1028,7 +1066,7 @@ fun HistoryTimeDial(
                     "No usage logged"
                 },
                 color = MutedSand,
-                fontSize = 11.sp,
+                fontSize = (11f * scale).coerceIn(9.5f, 11.5f).sp,
                 fontFamily = GuardFont.uiFamily,
                 maxLines = 1,
                 softWrap = false

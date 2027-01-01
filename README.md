@@ -15,5 +15,4 @@ BHIM. If the app still complains, close and reopen it. Add other apps to `PAYMEN
 `PaymentPause.kt`.
 
 Turn USB debugging off afterwards, since some banking apps reject that too. Uninstalling Guard
-removes this grant. While the Friend PIN is on, pausing requires this setup and is limited to
-5 pauses a day.
+removes this grant. While the Friend PIN is on, pausing requires this setup.

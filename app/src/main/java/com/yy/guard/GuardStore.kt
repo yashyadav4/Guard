@@ -59,11 +59,15 @@ data class GuardUiState(
     val combinedTotalLimitMs: Long = 45 * 60_000L,
     val history: Map<String, DailyHistoryEntry> = emptyMap(),
     val serviceRunning: Boolean = false,
+    val serviceEnabledInSettings: Boolean = false,
     val overlayGranted: Boolean = false,
     val batteryUnrestricted: Boolean = false,
     val isPinLocked: Boolean = false,
     val isPaymentPaused: Boolean = false,
-    val canAutoResume: Boolean = false
+    val paymentPauseUntilMs: Long = 0L,
+    val paymentAppCount: Int = PaymentPause.PAYMENT_APPS.size,
+    val canAutoResume: Boolean = false,
+    val usageAccessGranted: Boolean = false
 )
 
 object GuardStore {
@@ -130,11 +134,19 @@ object GuardStore {
         val overlay = Settings.canDrawOverlays(context)
         val pm = context.getSystemService(Context.POWER_SERVICE) as PowerManager
         val unrestricted = pm.isIgnoringBatteryOptimizations(context.packageName)
+        val serviceEnabled = PaymentPause.isServiceEnabledInSettings(context)
+        val pauseUntil = PaymentPause.pausedUntil(context)
+        val running = if (serviceEnabled) _uiState.value.serviceRunning || GuardAccessibilityService.instance != null else false
         _uiState.value = _uiState.value.copy(
+            serviceRunning = running,
+            serviceEnabledInSettings = serviceEnabled,
             overlayGranted = overlay,
             batteryUnrestricted = unrestricted,
-            isPaymentPaused = PaymentPause.pausedUntil(context) != 0L,
-            canAutoResume = PaymentPause.canAutoResume(context)
+            isPaymentPaused = pauseUntil != 0L,
+            paymentPauseUntilMs = pauseUntil,
+            paymentAppCount = PaymentPause.getPaymentApps(context).size,
+            canAutoResume = PaymentPause.canAutoResume(context),
+            usageAccessGranted = PaymentPause.hasUsageAccess(context)
         )
     }
 
